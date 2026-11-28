@@ -685,3 +685,69 @@ export const stocksApi = {
   recentAnnouncements: () =>
     apiRequest<StockAnnouncementItem[]>("/api/v1/stocks/announcements/recent"),
 };
+
+export interface MonitoringHealthBundle {
+  as_of_date?: string;
+  health_score: number;
+  findings: { type: string; severity: string; message: string }[];
+  allocation_drift: Record<
+    string,
+    { actual_pct: string; target_pct: string; drift_pct: string }
+  >;
+  rebalance_actions: {
+    asset_bucket: string;
+    actual_pct: string;
+    target_pct: string;
+    drift_pct: string;
+    suggested_delta_inr: string;
+    action_label: string;
+  }[];
+  new_alerts_created?: number;
+  disclaimer?: string;
+}
+
+export interface PortfolioAlertItem {
+  id: string;
+  alert_type: string;
+  severity: "info" | "warning" | "critical";
+  title: string;
+  what_happened: string;
+  occurred_at: string;
+  why_it_matters: string;
+  potential_impact: string;
+  recommended_investigation: string;
+  data_reliability: string;
+  status: "open" | "acknowledged" | "snoozed" | "resolved";
+  snoozed_until: string | null;
+  created_at: string;
+}
+
+export const monitoringApi = {
+  runCheck: (portfolioId: string) =>
+    apiRequest<MonitoringHealthBundle>(`/api/v1/monitoring/${portfolioId}/run-check`, {
+      method: "POST",
+    }),
+  getHealth: (portfolioId: string) =>
+    apiRequest<MonitoringHealthBundle | null>(`/api/v1/monitoring/${portfolioId}/health`),
+  listAlerts: (status = "all", severity = "all") =>
+    apiRequest<PortfolioAlertItem[]>(
+      `/api/v1/alerts?status=${encodeURIComponent(status)}&severity=${encodeURIComponent(severity)}`,
+    ),
+  updateAlert: (
+    alertId: string,
+    payload: { status: "open" | "acknowledged" | "snoozed" | "resolved"; snooze_days?: number },
+  ) =>
+    apiRequest<{ id: string; status: string }>(`/api/v1/alerts/${alertId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  listNotifications: () =>
+    apiRequest<{
+      unread_count: number;
+      items: { id: string; title: string; body: string; is_read: boolean; created_at: string }[];
+    }>("/api/v1/notifications"),
+  markAllRead: () =>
+    apiRequest<{ marked_read: boolean }>("/api/v1/notifications/mark-all-read", {
+      method: "POST",
+    }),
+};

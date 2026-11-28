@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  Activity,
+  Bell,
   Briefcase,
   CandlestickChart,
   Eye,
@@ -48,8 +50,10 @@ export function AppShell({
     { href: "/onboarding", label: "Profile", icon: UserCheck },
     { href: "/goals", label: "Goals", icon: Target },
     { href: "/recommendations", label: "My Plan", icon: Sparkles },
-    { href: "/mutual-funds", label: "Mutual Funds", icon: Layers },
+    { href: "/mutual-funds", label: "MFs", icon: Layers },
     { href: "/stocks", label: "Stocks", icon: CandlestickChart },
+    { href: "/monitoring", label: "Monitor", icon: Activity },
+    { href: "/alerts", label: "Alerts", icon: Bell },
     { href: "/mutual-funds/compare", label: "Compare", icon: GitCompare },
   ];
 

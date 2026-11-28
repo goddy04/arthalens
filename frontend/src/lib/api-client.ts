@@ -613,3 +613,75 @@ export const portfolioApi = {
       method: "DELETE",
     }),
 };
+
+export interface StockSummaryItem {
+  nse_symbol: string;
+  company_name: string;
+  sector: string | null;
+  industry: string | null;
+  market_cap_crores: string | null;
+  market_cap_bucket: string | null;
+  latest_price: string | null;
+  latest_price_date: string | null;
+  freshness: "current" | "delayed" | "stale";
+}
+
+export interface StockAnnouncementItem {
+  id: string;
+  nse_symbol?: string | null;
+  exchange?: string;
+  headline: string;
+  category: string | null;
+  is_corporate_action: boolean;
+  published_at: string;
+  attachment_url: string | null;
+}
+
+export interface StockDetailBundle {
+  stock: StockSummaryItem;
+  fundamentals: {
+    period_type: string;
+    period_end_date: string;
+    revenue_cr: string | null;
+    net_profit_cr: string | null;
+    operating_cash_flow_cr: string | null;
+    free_cash_flow_cr: string | null;
+    total_debt_cr: string | null;
+    eps: string | null;
+    pe_ratio: string | null;
+    pb_ratio: string | null;
+    roe_pct: string | null;
+    roce_pct: string | null;
+    debt_to_equity: string | null;
+    dividend_yield_pct: string | null;
+    promoter_holding_pct: string | null;
+    institutional_holding_pct: string | null;
+  } | null;
+  red_flags: {
+    code: string;
+    severity: "info" | "warning" | "critical";
+    title: string;
+    reasoning: string;
+    what_to_check: string;
+  }[];
+  price_history: { date: string; nav: string }[];
+  announcements: StockAnnouncementItem[];
+}
+
+export const stocksApi = {
+  list: (q?: string) =>
+    apiRequest<StockSummaryItem[]>(`/api/v1/stocks${q ? `?q=${encodeURIComponent(q)}` : ""}`),
+  getDetail: (symbol: string) =>
+    apiRequest<StockDetailBundle>(`/api/v1/stocks/${encodeURIComponent(symbol)}`),
+  refresh: (symbol: string) =>
+    apiRequest<{ nse_symbol: string; latest_price: string | null }>(
+      `/api/v1/stocks/${encodeURIComponent(symbol)}/refresh`,
+      { method: "POST" },
+    ),
+  syncNseAnnouncements: () =>
+    apiRequest<{ announcements_parsed: number }>("/api/v1/stocks/sync-nse-announcements", {
+      method: "POST",
+    }),
+  recentAnnouncements: () =>
+    apiRequest<StockAnnouncementItem[]>("/api/v1/stocks/announcements/recent"),
+};

@@ -22,6 +22,7 @@ from app.modules.market_data import models as _market_data_models  # noqa: F401
 from app.modules.planner import models as _planner_models  # noqa: F401
 from app.modules.portfolio import models as _portfolio_models  # noqa: F401
 from app.modules.profile import models as _profile_models  # noqa: F401
+from app.modules.stock_intelligence import models as _stock_models  # noqa: F401
 
 config = context.config
 

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   Briefcase,
+  CandlestickChart,
   Eye,
   EyeOff,
   GitCompare,
@@ -48,6 +49,7 @@ export function AppShell({
     { href: "/goals", label: "Goals", icon: Target },
     { href: "/recommendations", label: "My Plan", icon: Sparkles },
     { href: "/mutual-funds", label: "Mutual Funds", icon: Layers },
+    { href: "/stocks", label: "Stocks", icon: CandlestickChart },
     { href: "/mutual-funds/compare", label: "Compare", icon: GitCompare },
   ];
 

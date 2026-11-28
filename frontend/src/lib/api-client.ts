@@ -751,3 +751,94 @@ export const monitoringApi = {
       method: "POST",
     }),
 };
+
+export interface AIMessageItem {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  verified_tool_data: Record<string, unknown>;
+  citations: { source: string; type: string }[];
+  provider_used: string | null;
+  privacy_mode_applied: string | null;
+  created_at: string;
+}
+
+export interface ResearchReportItem {
+  id: string;
+  entity_type?: string;
+  entity_ref?: string | null;
+  query_topic: string;
+  verified_facts: { fact: string; source: string; url: string }[];
+  third_party_opinions: { opinion: string; source: string; url: string }[];
+  conflicting_or_stale_findings: string[];
+  ai_interpretation_md: string;
+  confidence_level: string;
+  generated_at: string;
+}
+
+export const aiApi = {
+  providerStatus: () =>
+    apiRequest<{
+      configured_mode: string;
+      user_privacy_mode: string;
+      providers: Record<string, { configured: boolean; model?: string; privacy: string }>;
+    }>("/api/v1/ai/providers/status"),
+  listConversations: () =>
+    apiRequest<{ id: string; title: string; updated_at: string }[]>("/api/v1/ai/conversations"),
+  createConversation: (title = "Wealth Assistant Chat") =>
+    apiRequest<{ id: string; title: string }>("/api/v1/ai/conversations", {
+      method: "POST",
+      body: JSON.stringify({ title }),
+    }),
+  listMessages: (convId: string) =>
+    apiRequest<AIMessageItem[]>(`/api/v1/ai/conversations/${convId}/messages`),
+  sendMessage: (convId: string, content: string) =>
+    apiRequest<AIMessageItem>(`/api/v1/ai/conversations/${convId}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ content }),
+    }),
+  listMemories: () =>
+    apiRequest<{ id: string; memory_key: string; memory_value: string; consent_given_at: string }[]>(
+      "/api/v1/ai/memories",
+    ),
+  addMemory: (memory_key: string, memory_value: string) =>
+    apiRequest<{ id: string; memory_key: string; memory_value: string }>("/api/v1/ai/memories", {
+      method: "POST",
+      body: JSON.stringify({ memory_key, memory_value }),
+    }),
+  deleteMemory: (id: string) =>
+    apiRequest<{ deleted: boolean }>(`/api/v1/ai/memories/${id}`, { method: "DELETE" }),
+};
+
+export const researchApi = {
+  generate: (payload: {
+    entity_type: "mutual_fund" | "stock" | "topic";
+    entity_ref?: string;
+    query_topic: string;
+  }) =>
+    apiRequest<ResearchReportItem>("/api/v1/research/generate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  list: () => apiRequest<ResearchReportItem[]>("/api/v1/research/reports"),
+};
+
+export const reportsApi = {
+  capitalGains: () =>
+    apiRequest<{
+      as_of_date: string;
+      open_fifo_lots: {
+        scheme_code: string;
+        scheme_name: string;
+        tax_category: string;
+        acquired_date: string;
+        holding_days: number;
+        remaining_units: string;
+        cost_basis_inr: string;
+        estimated_gain_inr: string | null;
+        tax_classification: string;
+      }[];
+      disclaimer: string;
+    }>("/api/v1/reports/capital-gains"),
+  portfolioCsvUrl: () => `${API_BASE_URL}/api/v1/reports/portfolio-summary?format=csv`,
+};

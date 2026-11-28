@@ -5,14 +5,17 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   Activity,
   Bell,
+  Bot,
   Briefcase,
   CandlestickChart,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   GitCompare,
   Layers,
   LayoutDashboard,
   LogOut,
+  Settings,
   Sparkles,
   Target,
   TrendingUp,
@@ -46,14 +49,17 @@ export function AppShell({
 
   const navItems = [
     { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+    { href: "/ai-manager", label: "AI Manager", icon: Bot },
     { href: "/portfolio", label: "Portfolio", icon: Briefcase },
     { href: "/onboarding", label: "Profile", icon: UserCheck },
     { href: "/goals", label: "Goals", icon: Target },
-    { href: "/recommendations", label: "My Plan", icon: Sparkles },
+    { href: "/recommendations", label: "Plan", icon: Sparkles },
     { href: "/mutual-funds", label: "MFs", icon: Layers },
     { href: "/stocks", label: "Stocks", icon: CandlestickChart },
     { href: "/monitoring", label: "Monitor", icon: Activity },
     { href: "/alerts", label: "Alerts", icon: Bell },
+    { href: "/reports", label: "Reports", icon: FileSpreadsheet },
+    { href: "/settings", label: "Settings", icon: Settings },
     { href: "/mutual-funds/compare", label: "Compare", icon: GitCompare },
   ];
 

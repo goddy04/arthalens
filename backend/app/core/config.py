@@ -1,7 +1,7 @@
 """Application configuration.
 
 All settings are read from environment variables or the `backend/.env` file.
-Secrets (like the database password and JWT signing key) live ONLY in `.env`, never in code.
+Secrets (database password, JWT signing key, optional AI API keys) live ONLY in `.env`.
 """
 
 from functools import lru_cache
@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     app_name: str = "ArthaLens API"
     environment: Literal["development", "test", "production"] = "development"
 
-    # PostgreSQL connection parts (combined safely into a URL below).
+    # PostgreSQL connection parts
     db_host: str = "localhost"
     db_port: int = 5432
     db_name: str = "arthalens"
@@ -39,6 +39,16 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 7
+
+    # Hybrid ₹0 AI Provider configuration (all optional — Offline Fallback always works!)
+    ai_provider: Literal["auto", "ollama", "gemini", "groq", "offline"] = "auto"
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_model: str = "qwen2.5:7b"
+    gemini_api_key: SecretStr = SecretStr("")
+    gemini_model: str = "gemini-2.5-flash"
+    groq_api_key: SecretStr = SecretStr("")
+    groq_model: str = "llama-3.3-70b-versatile"
+    tavily_api_key: SecretStr = SecretStr("")
 
     # Comma-separated list of frontend URLs allowed to call this API.
     cors_origins: str = "http://localhost:3000"
@@ -60,7 +70,6 @@ class Settings(BaseSettings):
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
     def database_url(self, *, test: bool = False) -> URL:
-        """Build the async PostgreSQL URL."""
         return URL.create(
             drivername="postgresql+asyncpg",
             username=self.db_user,
@@ -73,5 +82,4 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
-    """Return one shared Settings instance (read once, reused everywhere)."""
     return Settings()

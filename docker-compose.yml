@@ -1,0 +1,15 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: arthalens
+      POSTGRES_USER: arthalens_app
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-change-me-local-dev}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - arthalens_pgdata:/var/lib/postgresql/data
+
+volumes:
+  arthalens_pgdata:

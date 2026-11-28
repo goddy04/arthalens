@@ -225,6 +225,7 @@ class GoalInput:
     inflation_rate_pct: Decimal = Decimal("6.00")
     target_date: date | None = None
     current_saved_inr: Decimal = Decimal("0.00")
+    current_monthly_sip_inr: Decimal = Decimal("0.00")
 
 
 @dataclass(frozen=True)
@@ -299,56 +300,75 @@ def _evaluate_goal_feasibility(
         annual_return_pct=blended_rate_pct,
         months=months,
     )
+    paying_now_monthly = (
+        goal.current_monthly_sip_inr
+        if goal.current_monthly_sip_inr > Decimal("0")
+        else allocated_monthly
+    )
     fv_existing = future_value_lumpsum(
         principal_inr=goal.current_saved_inr,
         annual_return_pct=blended_rate_pct,
         months=months,
     )
     fv_sip = future_value_monthly_sip(
-        monthly_sip_inr=allocated_monthly,
+        monthly_sip_inr=paying_now_monthly,
         annual_return_pct=blended_rate_pct,
         months=months,
     )
     projected_corpus = (fv_existing + fv_sip).quantize(TWO_DP, rounding=ROUND_HALF_UP)
-    shortfall = max(Decimal("0.00"), (future_target - projected_corpus).quantize(TWO_DP, rounding=ROUND_HALF_UP))
-    extra_sip = max(Decimal("0.00"), (req_sip - allocated_monthly).quantize(TWO_DP, rounding=ROUND_HALF_UP))
+    total_invested = (goal.current_saved_inr + paying_now_monthly * Decimal(months)).quantize(
+        TWO_DP, rounding=ROUND_HALF_UP
+    )
+    shortfall = max(
+        Decimal("0.00"), (future_target - projected_corpus).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+    )
+    extra_sip = max(
+        Decimal("0.00"), (req_sip - paying_now_monthly).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+    )
     achievement_pct = (
-        min(Decimal("100.00"), ((projected_corpus / future_target) * Decimal("100")).quantize(TWO_DP, rounding=ROUND_HALF_UP))
+        min(
+            Decimal("100.00"),
+            ((projected_corpus / future_target) * Decimal("100")).quantize(
+                TWO_DP, rounding=ROUND_HALF_UP
+            ),
+        )
         if future_target > Decimal("0")
         else Decimal("100.00")
     )
+    is_enough = achievement_pct >= Decimal("95.00")
 
-    if achievement_pct >= Decimal("95.00"):
+    if is_enough:
         status = "on_track"
         action = (
-            f"On track! Investing ₹{allocated_monthly:,.0f}/month at ~{blended_rate_pct}% p.a. "
-            f"is projected to reach ₹{projected_corpus:,.0f} by {goal.target_date.strftime('%b %Y')}, "
-            f"achieving your ₹{future_target:,.0f} target."
+            f"Yes, this is enough! Paying ₹{paying_now_monthly:,.0f}/month at ~{blended_rate_pct}% p.a. "
+            f"is projected to build ₹{projected_corpus:,.0f} by {goal.target_date.strftime('%b %Y')}, "
+            f"meeting your ₹{future_target:,.0f} inflation-adjusted target."
         )
     else:
         status = "partial_shortfall" if achievement_pct >= Decimal("50.00") else "needs_action"
         parts = [
-            f"To achieve ₹{future_target:,.0f} (inflation-adjusted) by {goal.target_date.strftime('%b %Y')} "
-            f"({months} months), you need ₹{req_sip:,.0f}/month at ~{blended_rate_pct}% p.a. "
-            f"Currently allocated: ₹{allocated_monthly:,.0f}/month (shortfall: ₹{shortfall:,.0f})."
+            f"Not enough yet: To reach ₹{future_target:,.0f} (inflation-adjusted) by "
+            f"{goal.target_date.strftime('%b %Y')} ({months} months), you need ₹{req_sip:,.0f}/month "
+            f"at ~{blended_rate_pct}% p.a. You are currently putting ₹{paying_now_monthly:,.0f}/month "
+            f"(monthly gap: ₹{extra_sip:,.0f}/mo, projected shortfall: ₹{shortfall:,.0f})."
         ]
         if ef_monthly_redirectable > Decimal("0"):
             net_after_ef = max(Decimal("0.00"), extra_sip - ef_monthly_redirectable)
             if net_after_ef == Decimal("0"):
                 parts.append(
-                    f"Action: Once your 6-month Emergency Fund is complete, redirecting its "
-                    f"₹{ef_monthly_redirectable:,.0f}/month SIP into this goal will fully close the gap."
+                    f"How to close it: Once your 6-month Emergency Fund is complete, redirecting its "
+                    f"₹{ef_monthly_redirectable:,.0f}/month SIP into this goal will fully achieve 100%."
                 )
             else:
                 parts.append(
-                    f"Action: Redirect the ₹{ef_monthly_redirectable:,.0f}/month Emergency Fund SIP "
-                    f"once complete, plus step up monthly savings by ~₹{net_after_ef:,.0f}/month "
-                    "(or extend the target date by 12–18 months) to hit 100%."
+                    f"How to close it: Redirect the ₹{ef_monthly_redirectable:,.0f}/month Emergency Fund SIP "
+                    f"once complete, plus increase monthly savings by ~₹{net_after_ef:,.0f}/month "
+                    "(or extend the target date by 12–18 months)."
                 )
         else:
             parts.append(
-                f"Action: Increase monthly SIP by ₹{extra_sip:,.0f}/month (or add a 10% annual SIP step-up / "
-                "extend target timeline) to achieve 100% of this goal."
+                f"How to close it: Increase your SIP by ₹{extra_sip:,.0f}/month (or add a 10% annual "
+                "SIP step-up / extend your target date) to hit 100%."
             )
         action = " ".join(parts)
 
@@ -363,10 +383,13 @@ def _evaluate_goal_feasibility(
         "assumed_return_pct": f"{blended_rate_pct:.2f}",
         "required_monthly_sip_inr": f"{req_sip:.2f}",
         "allocated_monthly_sip_inr": f"{allocated_monthly:.2f}",
+        "paying_now_monthly_inr": f"{paying_now_monthly:.2f}",
+        "total_invested_over_horizon_inr": f"{total_invested:.2f}",
         "projected_corpus_inr": f"{projected_corpus:.2f}",
         "shortfall_inr": f"{shortfall:.2f}",
         "extra_monthly_sip_needed_inr": f"{extra_sip:.2f}",
         "achievement_pct": f"{achievement_pct:.2f}",
+        "is_enough": is_enough,
         "status": status,
         "action_plan": action,
     }
@@ -378,6 +401,8 @@ def build_personalized_portfolio_plan(
     risk_category: str,
     tax_slab_pct: Decimal,
     goals: list[GoalInput],
+    emergency_fund_current_inr: Decimal = Decimal("0.00"),
+    monthly_essential_expenses_inr: Decimal = Decimal("0.00"),
 ) -> PortfolioPlanDraft:
     """Deterministically generate a hypothetical goal-aligned portfolio blueprint."""
     guidance: list[str] = list(readiness.guidance)
@@ -477,6 +502,51 @@ def build_personalized_portfolio_plan(
                 risks=risks,
             )
         )
+        if monthly_essential_expenses_inr > Decimal("0") and ef_monthly_reserved > Decimal("0"):
+            ef_target = (monthly_essential_expenses_inr * Decimal("6")).quantize(
+                TWO_DP, rounding=ROUND_HALF_UP
+            )
+            ef_gap = max(Decimal("0.00"), ef_target - emergency_fund_current_inr)
+            months_to_fill = max(1, int((ef_gap / ef_monthly_reserved).to_integral_value(rounding=ROUND_HALF_UP))) if ef_gap > Decimal("0") else 1
+            ef_pct = (
+                min(
+                    Decimal("100.00"),
+                    ((emergency_fund_current_inr / ef_target) * Decimal("100")).quantize(
+                        TWO_DP, rounding=ROUND_HALF_UP
+                    ),
+                )
+                if ef_target > Decimal("0")
+                else Decimal("100.00")
+            )
+            goal_feasibility.append(
+                {
+                    "goal_id": None,
+                    "goal_name": "Emergency Fund Build-Up (6 Months Target)",
+                    "horizon_bucket": "short",
+                    "target_date": f"~{months_to_fill} months",
+                    "months_remaining": months_to_fill,
+                    "target_amount_today_inr": f"{ef_target:.2f}",
+                    "inflation_adjusted_target_inr": f"{ef_target:.2f}",
+                    "assumed_return_pct": "6.50",
+                    "required_monthly_sip_inr": f"{ef_monthly_reserved:.2f}",
+                    "allocated_monthly_sip_inr": f"{ef_monthly_reserved:.2f}",
+                    "paying_now_monthly_inr": f"{ef_monthly_reserved:.2f}",
+                    "total_invested_over_horizon_inr": f"{ef_target:.2f}",
+                    "projected_corpus_inr": f"{ef_target:.2f}",
+                    "shortfall_inr": f"{ef_gap:.2f}",
+                    "extra_monthly_sip_needed_inr": "0.00",
+                    "achievement_pct": f"{ef_pct:.2f}",
+                    "is_enough": ef_gap == Decimal("0"),
+                    "status": "on_track" if ef_gap == Decimal("0") else "partial_shortfall",
+                    "action_plan": (
+                        f"You currently have ₹{emergency_fund_current_inr:,.0f} saved out of your "
+                        f"6-month safety target of ₹{ef_target:,.0f} (gap: ₹{ef_gap:,.0f}). "
+                        f"Putting ₹{ef_monthly_reserved:,.0f}/month into a Liquid Fund will complete "
+                        f"your Emergency Fund in ~{months_to_fill} months, after which you can "
+                        "redirect that full amount into your other goals."
+                    ),
+                }
+            )
 
     # Allocate remaining investable surplus across active goals weighted by priority & required/capacity SIP
     goal_weights: list[tuple[GoalInput, Decimal]] = []

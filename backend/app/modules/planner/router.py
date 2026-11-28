@@ -21,6 +21,7 @@ from app.modules.planner.models import (
     RecommendationHistory,
     RecommendationItem,
 )
+from app.modules.portfolio.models import SipInvestment
 from app.modules.profile.domain import (
     HIGH_INTEREST_DEBT_THRESHOLD_PCT,
     evaluate_financial_readiness,
@@ -434,6 +435,18 @@ async def generate_portfolio_plan(
         )
     ).scalars().all()
 
+    active_sips = (
+        await session.execute(
+            select(SipInvestment).where(
+                SipInvestment.user_id == user.id, SipInvestment.status == "active"
+            )
+        )
+    ).scalars().all()
+    sip_by_goal: dict[UUID, Decimal] = {}
+    for s_row in active_sips:
+        if s_row.goal_id is not None:
+            sip_by_goal[s_row.goal_id] = sip_by_goal.get(s_row.goal_id, Decimal("0")) + s_row.amount_inr
+
     goal_inputs = [
         GoalInput(
             id=g.id,
@@ -445,6 +458,9 @@ async def generate_portfolio_plan(
             inflation_rate_pct=g.inflation_rate_pct,
             target_date=g.target_date,
             current_saved_inr=g.current_saved_inr,
+            current_monthly_sip_inr=(
+                sip_by_goal.get(g.id, Decimal("0")) or g.monthly_contribution_capacity_inr
+            ),
         )
         for g in goals_rows
     ]
@@ -454,6 +470,8 @@ async def generate_portfolio_plan(
         risk_category=risk_category,
         tax_slab_pct=profile.tax_slab_pct,
         goals=goal_inputs,
+        emergency_fund_current_inr=profile.emergency_fund_inr,
+        monthly_essential_expenses_inr=profile.monthly_expenses_inr + total_emi,
     )
 
     # Archive previous active plan and increment version

@@ -459,10 +459,13 @@ export interface GoalFeasibilityItem {
   assumed_return_pct: string;
   required_monthly_sip_inr: string;
   allocated_monthly_sip_inr: string;
+  paying_now_monthly_inr?: string;
+  total_invested_over_horizon_inr?: string;
   projected_corpus_inr: string;
   shortfall_inr: string;
   extra_monthly_sip_needed_inr: string;
   achievement_pct: string;
+  is_enough?: boolean;
   status: "on_track" | "partial_shortfall" | "needs_action";
   action_plan: string;
 }

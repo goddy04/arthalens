@@ -147,7 +147,7 @@ async function apiRequest<T>(
 ): Promise<T> {
   const method = (options.method ?? "GET").toUpperCase();
   const headers = new Headers(options.headers);
-  if (options.body && !headers.has("Content-Type")) {
+  if (options.body && !(options.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
   if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
@@ -266,5 +266,154 @@ export const goalsApi = {
   delete: (id: string) =>
     apiRequest<{ deleted: boolean }>(`/api/v1/goals/${id}`, {
       method: "DELETE",
+    }),
+};
+
+export interface MFSchemeSummary {
+  amfi_scheme_code: string;
+  scheme_name: string;
+  amc_name: string | null;
+  sebi_category: string | null;
+  sebi_sub_category: string | null;
+  plan_type: string;
+  option_type: string;
+  latest_nav: string | null;
+  latest_nav_date: string | null;
+  freshness: "current" | "delayed" | "stale";
+  expense_ratio_pct: string | null;
+  tax_category: string;
+  isin_growth: string | null;
+}
+
+export interface MFMetrics {
+  as_of_date?: string;
+  cagr_1y: string | null;
+  cagr_3y: string | null;
+  cagr_5y: string | null;
+  cagr_10y: string | null;
+  rolling_3y_min: string | null;
+  rolling_3y_median: string | null;
+  rolling_3y_max?: string | null;
+  std_dev_3y: string | null;
+  sharpe_3y: string | null;
+  sortino_3y: string | null;
+  max_drawdown_5y: string | null;
+}
+
+export interface MFDetailBundle {
+  scheme: MFSchemeSummary & {
+    aum_crores: string | null;
+    fund_managers: string[] | null;
+    launch_date: string | null;
+    riskometer: string | null;
+    exit_load_text: string | null;
+  };
+  metrics: MFMetrics | null;
+  tax_rule: {
+    tax_category: string;
+    ltcg_holding_months: number | null;
+    stcg_rate_pct: string | null;
+    ltcg_rate_pct: string | null;
+    ltcg_annual_exemption_inr: string | null;
+    taxed_at_slab: boolean;
+    notes: string;
+  } | null;
+}
+
+export interface MFHoldingsBundle {
+  available: boolean;
+  disclosure_month: string | null;
+  top10_concentration_pct: string | null;
+  holdings: {
+    instrument_isin: string | null;
+    instrument_name: string;
+    asset_class: string;
+    sector: string | null;
+    credit_rating: string | null;
+    weight_pct: string;
+  }[];
+  sector_allocation: { sector: string; weight_pct: string }[];
+  message?: string;
+}
+
+export interface MFCompareResponse {
+  funds: {
+    scheme: MFSchemeSummary;
+    metrics: MFMetrics | null;
+    holdings_available: boolean;
+    suitability_notes: string[];
+  }[];
+  pairwise_overlap: {
+    scheme_a: string;
+    scheme_b: string;
+    overlap_pct: string | null;
+    common_holdings_count: number;
+    top_common_holdings: {
+      instrument_name: string;
+      weight_a_pct: string;
+      weight_b_pct: string;
+      overlap_contribution_pct: string;
+    }[];
+    note: string;
+  }[];
+  disclaimer: string;
+}
+
+export const mfApi = {
+  syncAmfi: () =>
+    apiRequest<{ status: string; schemes_upserted: number; rows_rejected: number }>(
+      "/api/v1/mutual-funds/sync-amfi",
+      { method: "POST" },
+    ),
+  getFilters: () =>
+    apiRequest<{
+      total_schemes: number;
+      categories: string[];
+      amcs: string[];
+      last_sync: { status: string; records_processed: number; completed_at: string | null } | null;
+    }>("/api/v1/mutual-funds/filters"),
+  list: (params: {
+    q?: string;
+    category?: string;
+    amc?: string;
+    plan?: string;
+    option?: string;
+    page?: number;
+    page_size?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== "") qs.set(k, String(v));
+    });
+    return apiRequest<{
+      items: MFSchemeSummary[];
+      total: number;
+      page: number;
+      page_size: number;
+    }>(`/api/v1/mutual-funds?${qs.toString()}`);
+  },
+  getDetail: (schemeCode: string) =>
+    apiRequest<MFDetailBundle>(`/api/v1/mutual-funds/${encodeURIComponent(schemeCode)}`),
+  getNavHistory: (schemeCode: string, period: "1y" | "3y" | "5y" | "10y" | "max" = "5y") =>
+    apiRequest<{ scheme_code: string; period: string; points: { date: string; nav: string }[] }>(
+      `/api/v1/mutual-funds/${encodeURIComponent(schemeCode)}/nav-history?period=${period}`,
+    ),
+  getHoldings: (schemeCode: string) =>
+    apiRequest<MFHoldingsBundle>(
+      `/api/v1/mutual-funds/${encodeURIComponent(schemeCode)}/holdings`,
+    ),
+  uploadHoldings: async (schemeCode: string, file: File, disclosureMonth: string) => {
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("disclosure_month", disclosureMonth);
+    return apiRequest<{ scheme_code: string; disclosure_month: string; holdings_imported: number }>(
+      `/api/v1/mutual-funds/${encodeURIComponent(schemeCode)}/upload-holdings`,
+      { method: "POST", body: formData },
+    );
+  },
+  compare: (schemeCodes: string[]) =>
+    apiRequest<MFCompareResponse>("/api/v1/mutual-funds/compare", {
+      method: "POST",
+      body: JSON.stringify({ scheme_codes: schemeCodes }),
     }),
 };

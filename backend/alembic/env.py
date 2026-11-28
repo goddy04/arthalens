@@ -18,6 +18,7 @@ from app.core.database import Base
 # Import all SQLAlchemy models so Alembic discovers every table automatically.
 from app.modules.auth import models as _auth_models  # noqa: F401
 from app.modules.goals import models as _goals_models  # noqa: F401
+from app.modules.market_data import models as _market_data_models  # noqa: F401
 from app.modules.profile import models as _profile_models  # noqa: F401
 
 config = context.config

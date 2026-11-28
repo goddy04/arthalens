@@ -1,7 +1,7 @@
 # Development Progress Tracker
 
 **Project:** ArthaLens — AI-Powered Personal Wealth Management Platform (India)  
-**Current Phase:** Phase 1 Complete — Ready for Phase 2 (Mutual Fund Data Engine, Explorer & Comparison)  
+**Current Phase:** Phase 2 Complete — Ready for Phase 3 (Personalized Portfolio Builder & Optimizer)  
 **Last Updated:** 2026-11-28
 
 ---
@@ -15,7 +15,7 @@
 - [x] **Architecture Approval Gate:** Approved by user on 2026-11-28
 - [x] **Phase 0:** Environment setup, PostgreSQL 17, FastAPI + Alembic, Next.js 15 skeleton, GitHub repo (`goddy04/arthalens`), all tests passing
 - [x] **Phase 1:** Secure Auth (Argon2id + HttpOnly JWT + Rotating Refresh + CSRF + Audit), Financial Onboarding & Readiness Gate, Risk Tolerance Engine, Goal Planner & SIP Simulator (11 backend tests + frontend build green)
-- [ ] **Phase 2:** Mutual Fund Data Engine, Explorer & Comparison
+- [x] **Phase 2:** Mutual Fund Data Engine (Official AMFI `NAVAll.txt` sync + lazy-cached MFapi.in history + AMC Excel/CSV holdings parser + Indian tax rules), Deterministic Quant Engine (CAGR, 3Y rolling, Sharpe, Sortino, Max Drawdown, Overlap %), MF Explorer, Fund Detail & Comparison UI (16 backend tests + frontend build green)
 - [ ] **Phase 3:** Personalized Portfolio Builder (Readiness Gate + Hypothetical Plans)
 - [ ] **Phase 4:** Actual Portfolio Tracker, Manual Ledger, FIFO Lots & XIRR
 - [ ] **Phase 5:** Stock Intelligence, Fundamental Red Flags & NSE Announcements
@@ -48,8 +48,8 @@
 
 ## Next Steps
 
-1. Start **Phase 2: Mutual Fund Data Engine, Explorer & Comparison**:
-   - Create Alembic migration #2 for `data_sources`, `ingestion_runs`, `mutual_fund_schemes`, `mf_nav_history`, `mf_metrics_cache`, `mf_portfolio_holdings`, `benchmark_indices`, `benchmark_history`, and `tax_rules_config`.
-   - Implement official **AMFI `NAVAll.txt`** daily sync + lazy-cached **MFapi.in** historical NAV backfill + Nifty TRI benchmark loader + pluggable AMC monthly portfolio Excel parser.
-   - Build deterministic Mutual Fund Analytics (1Y/3Y/5Y/10Y CAGR, rolling returns, std dev, Sharpe, Sortino, max drawdown, pairwise portfolio overlap).
-   - Build Mutual Fund Explorer, Fund Detail (with TradingView NAV chart & Freshness Badge), and 2–4 Fund Comparison screens.
+1. Start **Phase 3: Personalized Portfolio Builder**:
+   - Create Alembic migration #3 for `portfolio_recommendations`, `recommendation_items`, and `recommendation_history` (physically isolated from actual holdings!).
+   - Build the deterministic Asset Allocation & Goal-Bucket Portfolio Builder (enforcing the Readiness Gate and never recommending pure equity for short-term ≤3y goals).
+   - Shortlist candidate Direct Growth mutual funds from the synced AMFI database with explicit rationale, risks, alternatives, and Conservative/Moderate/Aggressive projections.
+   - Build the Main Dashboard (planning view) and Investment Recommendation Page.

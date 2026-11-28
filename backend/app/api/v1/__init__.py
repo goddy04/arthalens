@@ -5,6 +5,7 @@ from fastapi import APIRouter
 from app.api.v1 import health
 from app.modules.auth.router import router as auth_router
 from app.modules.goals.router import router as goals_router
+from app.modules.mf_intelligence.router import router as mf_router
 from app.modules.profile.router import router as profile_router
 
 api_router = APIRouter(prefix="/api/v1")
@@ -12,3 +13,4 @@ api_router.include_router(health.router)
 api_router.include_router(auth_router)
 api_router.include_router(profile_router)
 api_router.include_router(goals_router)
+api_router.include_router(mf_router)

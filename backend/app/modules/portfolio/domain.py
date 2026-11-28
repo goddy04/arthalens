@@ -25,8 +25,8 @@ class LedgerTxn:
     id: UUID
     txn_type: str
     txn_date: date
-    units: Decimal
-    price_per_unit: Decimal
+    units: Decimal | None
+    price_per_unit: Decimal | None
     gross_amount_inr: Decimal
     charges_inr: Decimal = Decimal("0")
 
@@ -42,8 +42,9 @@ class OpenFifoLot:
 
 @dataclass(frozen=True)
 class FifoReconciliation:
-    total_units: Decimal
-    avg_cost_price: Decimal
+    has_units: bool
+    total_units: Decimal | None
+    avg_cost_price: Decimal | None
     invested_amount_inr: Decimal
     realized_gain_inr: Decimal
     open_lots: list[OpenFifoLot]
@@ -128,13 +129,45 @@ def compute_xirr(
 
 
 def reconcile_fifo_lots(transactions: list[LedgerTxn]) -> FifoReconciliation:
-    """Replay chronological transactions using Indian FIFO lot accounting."""
+    """Replay chronological transactions supporting both Unit-Based FIFO and Amount-Only (₹) tracking."""
     ordered = sorted(transactions, key=lambda t: (t.txn_date, str(t.id)))
+    all_have_units = bool(ordered) and all(t.units is not None and t.units > Decimal("0") for t in ordered)
+
+    if not all_have_units:
+        # Amount-Only (₹) tracking mode: track exact net invested capital and cash flows without requiring units
+        invested = Decimal("0")
+        realized = Decimal("0")
+        cashflows: list[tuple[date, Decimal]] = []
+        for txn in ordered:
+            if txn.txn_type in BUY_TYPES:
+                cost = txn.gross_amount_inr + txn.charges_inr
+                invested += cost
+                if txn.txn_type != "dividend_reinvest":
+                    cashflows.append((txn.txn_date, -cost))
+            elif txn.txn_type in SELL_TYPES:
+                proceeds = txn.gross_amount_inr - txn.charges_inr
+                if proceeds > invested:
+                    realized += proceeds - invested
+                    invested = Decimal("0")
+                else:
+                    invested -= proceeds
+                cashflows.append((txn.txn_date, proceeds))
+        return FifoReconciliation(
+            has_units=False,
+            total_units=None,
+            avg_cost_price=None,
+            invested_amount_inr=invested.quantize(TWO_DP, rounding=ROUND_HALF_UP),
+            realized_gain_inr=realized.quantize(TWO_DP, rounding=ROUND_HALF_UP),
+            open_lots=[],
+            cashflows=cashflows,
+        )
+
     open_lots: list[OpenFifoLot] = []
     realized_gain = Decimal("0")
-    cashflows: list[tuple[date, Decimal]] = []
+    cashflows = []
 
     for txn in ordered:
+        assert txn.units is not None  # noqa: S101
         if txn.txn_type in BUY_TYPES:
             effective_cost_per_unit = (
                 (txn.gross_amount_inr + txn.charges_inr) / txn.units
@@ -148,7 +181,6 @@ def reconcile_fifo_lots(transactions: list[LedgerTxn]) -> FifoReconciliation:
                     cost_per_unit=effective_cost_per_unit,
                 )
             )
-            # Dividend reinvestment is an internal distribution, not fresh external cash outflow
             if txn.txn_type != "dividend_reinvest":
                 cashflows.append((txn.txn_date, -(txn.gross_amount_inr + txn.charges_inr)))
 
@@ -188,6 +220,7 @@ def reconcile_fifo_lots(transactions: list[LedgerTxn]) -> FifoReconciliation:
     )
 
     return FifoReconciliation(
+        has_units=True,
         total_units=total_units,
         avg_cost_price=avg_cost,
         invested_amount_inr=invested,

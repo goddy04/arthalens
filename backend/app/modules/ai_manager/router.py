@@ -504,26 +504,36 @@ async def export_portfolio_summary(
             select(PortfolioHolding, MutualFundScheme, Portfolio)
             .join(MutualFundScheme, PortfolioHolding.scheme_id == MutualFundScheme.id)
             .join(Portfolio, PortfolioHolding.portfolio_id == Portfolio.id)
-            .where(PortfolioHolding.user_id == user.id, PortfolioHolding.total_units > Decimal("0"))
+            .where(
+                PortfolioHolding.user_id == user.id,
+                PortfolioHolding.invested_amount_inr > Decimal("0"),
+            )
         )
     ).all()
 
-    records = [
-        {
-            "portfolio": p.name,
-            "scheme_code": s.amfi_scheme_code,
-            "scheme_name": s.scheme_name,
-            "plan_type": s.plan_type,
-            "tax_category": s.tax_category,
-            "units": f"{h.total_units:.4f}",
-            "avg_cost_inr": f"{h.avg_cost_price:.4f}",
-            "latest_nav_inr": f"{s.latest_nav:.4f}" if s.latest_nav else "",
-            "invested_inr": f"{h.invested_amount_inr:.2f}",
-            "current_value_inr": f"{(h.total_units * s.latest_nav):.2f}" if s.latest_nav else "",
-            "xirr_pct": f"{h.xirr_pct:.2f}" if h.xirr_pct else "",
-        }
-        for h, s, p in rows
-    ]
+    records: list[dict[str, str]] = []
+    for h, s, p in rows:
+        if h.valuation_mode == "manual" and h.manual_current_value_inr is not None:
+            curr_str = f"{h.manual_current_value_inr:.2f}"
+        elif h.total_units is not None and s.latest_nav is not None:
+            curr_str = f"{(h.total_units * s.latest_nav):.2f}"
+        else:
+            curr_str = ""
+        records.append(
+            {
+                "portfolio": p.name,
+                "scheme_code": s.amfi_scheme_code,
+                "scheme_name": s.scheme_name,
+                "plan_type": s.plan_type,
+                "tax_category": s.tax_category,
+                "units": f"{h.total_units:.4f}" if h.total_units is not None else "",
+                "avg_cost_inr": f"{h.avg_cost_price:.4f}" if h.avg_cost_price is not None else "",
+                "latest_nav_inr": f"{s.latest_nav:.4f}" if s.latest_nav else "",
+                "invested_inr": f"{h.invested_amount_inr:.2f}",
+                "current_value_inr": curr_str,
+                "xirr_pct": f"{h.xirr_pct:.2f}" if h.xirr_pct else "",
+            }
+        )
 
     if format == "csv":
         buf = io.StringIO()

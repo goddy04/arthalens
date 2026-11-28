@@ -162,7 +162,7 @@ async def gather_verified_user_context(
             await session.execute(
                 select(PortfolioHolding).where(
                     PortfolioHolding.portfolio_id == default_pf.id,
-                    PortfolioHolding.total_units > Decimal("0"),
+                    PortfolioHolding.invested_amount_inr > Decimal("0"),
                 )
             )
         ).scalars().all()

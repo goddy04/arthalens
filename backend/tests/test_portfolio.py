@@ -196,6 +196,71 @@ async def test_actual_portfolio_ledger_isolation_duplicates_and_sips() -> None:
             )
             assert pause.status_code == 200
             assert pause.json()["data"]["status"] == "paused"
+
+            # 7. Edit an existing transaction (change units from 100 -> 120 @ ₹70 = ₹8,400)
+            txn1_id = txn1.json()["data"]["id"]
+            edit_res = await client.patch(
+                f"/api/v1/portfolios/{pid}/transactions/{txn1_id}",
+                headers=csrf,
+                json={"units": "120", "notes": "Updated units after statement check"},
+            )
+            assert edit_res.status_code == 200, edit_res.text
+            assert edit_res.json()["data"]["gross_amount_inr"] == "8400.00"
+            after_edit = (await client.get(f"/api/v1/portfolios/{pid}/summary")).json()["data"]
+            assert after_edit["summary"]["total_invested_inr"] == "8400.00"
+            assert after_edit["summary"]["current_value_inr"] == "10080.00"
+
+            # 8. Override holding valuation to Manual Current Value (₹10,500 instead of NAV math)
+            holding_id = after_edit["holdings"][0]["holding_id"]
+            val_res = await client.patch(
+                f"/api/v1/portfolios/{pid}/holdings/{holding_id}/valuation",
+                headers=csrf,
+                json={"valuation_mode": "manual", "manual_current_value_inr": "10500"},
+            )
+            assert val_res.status_code == 200, val_res.text
+            assert val_res.json()["data"]["valuation_mode"] == "manual"
+            assert val_res.json()["data"]["current_value_inr"] == "10500.00"
+            assert val_res.json()["data"]["unrealized_gain_inr"] == "2100.00"
+
+            # 9. Amount-only transaction (no units required!) with manual current value
+            # Delete previous txn first so scheme 122639 starts fresh in Amount-Only mode
+            await client.delete(f"/api/v1/portfolios/{pid}/transactions/{txn1_id}", headers=csrf)
+            amt_txn = await client.post(
+                f"/api/v1/portfolios/{pid}/transactions",
+                headers=csrf,
+                json={
+                    "scheme_code": "122639",
+                    "txn_type": "buy",
+                    "txn_date": "2025-11-27",
+                    "gross_amount_inr": "10000",
+                    "manual_current_value_inr": "10650",
+                    "notes": "Liquid fund amount-only entry",
+                },
+            )
+            assert amt_txn.status_code == 201, amt_txn.text
+            amt_summary = (await client.get(f"/api/v1/portfolios/{pid}/summary")).json()["data"]
+            assert amt_summary["summary"]["holdings_count"] == 1
+            assert amt_summary["summary"]["total_invested_inr"] == "10000.00"
+            assert amt_summary["summary"]["current_value_inr"] == "10650.00"
+            assert amt_summary["summary"]["unrealized_gain_inr"] == "650.00"
+            h_amt = amt_summary["holdings"][0]
+            assert h_amt["total_units"] is None
+            assert h_amt["valuation_mode"] == "manual"
+            assert h_amt["xirr_pct"] is not None
+
+            # Edit amount-only transaction invested amount from ₹10,000 -> ₹9,500
+            amt_txn_id = amt_txn.json()["data"]["id"]
+            edit_amt = await client.patch(
+                f"/api/v1/portfolios/{pid}/transactions/{amt_txn_id}",
+                headers=csrf,
+                json={"gross_amount_inr": "9500"},
+            )
+            assert edit_amt.status_code == 200, edit_amt.text
+            amt_summary2 = (await client.get(f"/api/v1/portfolios/{pid}/summary")).json()["data"]
+            assert amt_summary2["summary"]["total_invested_inr"] == "9500.00"
+            # Preserved manual current value ₹10,650 -> gain is now +₹1,150!
+            assert amt_summary2["summary"]["current_value_inr"] == "10650.00"
+            assert amt_summary2["summary"]["unrealized_gain_inr"] == "1150.00"
     finally:
         app.dependency_overrides.clear()
         async with test_engine.begin() as conn:

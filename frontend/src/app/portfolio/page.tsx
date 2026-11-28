@@ -3,13 +3,14 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
-import { Briefcase, Plus, Trash2 } from "lucide-react";
+import { Briefcase, Check, Pencil, Plus, Trash2, X } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { FreshnessBadge } from "@/components/FreshnessBadge";
 import {
   ApiError,
   authApi,
   portfolioApi,
+  type PortfolioHoldingItem,
   type PortfolioSummaryBundle,
   type PortfolioTransactionItem,
   type SipPlanItem,
@@ -33,13 +34,30 @@ export default function PortfolioPage() {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // Manual Transaction Form
+  // Manual Transaction Form (Amount-First, optional Units & NAV, optional Current Value)
   const [schemeCode, setSchemeCode] = useState("122639");
   const [txnType, setTxnType] = useState<"buy" | "sip" | "sell">("sip");
   const [txnDate, setTxnDate] = useState("2026-01-05");
+  const [grossAmount, setGrossAmount] = useState("");
+  const [manualCurrentVal, setManualCurrentVal] = useState("");
+  const [trackUnits, setTrackUnits] = useState(false);
   const [units, setUnits] = useState("");
   const [price, setPrice] = useState("");
   const [notes, setNotes] = useState("");
+
+  // Inline Holding Current Value Editor
+  const [editingHoldingId, setEditingHoldingId] = useState<string | null>(null);
+  const [editHoldingVal, setEditHoldingVal] = useState("");
+
+  // Inline Transaction Ledger Editor
+  const [editingTxnId, setEditingTxnId] = useState<string | null>(null);
+  const [editTxnType, setEditTxnType] = useState<"buy" | "sip" | "sell">("sip");
+  const [editTxnDate, setEditTxnDate] = useState("");
+  const [editTxnAmount, setEditTxnAmount] = useState("");
+  const [editTxnTrackUnits, setEditTxnTrackUnits] = useState(false);
+  const [editTxnUnits, setEditTxnUnits] = useState("");
+  const [editTxnPrice, setEditTxnPrice] = useState("");
+  const [editTxnNotes, setEditTxnNotes] = useState("");
 
   // SIP Form
   const [sipScheme, setSipScheme] = useState("122639");
@@ -86,21 +104,111 @@ export default function PortfolioPage() {
     setError(null);
     setFeedback(null);
     try {
-      await portfolioApi.addTransaction(portfolioId, {
-        scheme_code: schemeCode,
+      const payload: Parameters<typeof portfolioApi.addTransaction>[1] = {
+        scheme_code: schemeCode.trim(),
         txn_type: txnType,
         txn_date: txnDate,
-        units,
-        price_per_unit: price,
-        notes: notes || undefined,
-      });
+        notes: notes.trim() || undefined,
+      };
+      if (trackUnits) {
+        payload.units = units;
+        payload.price_per_unit = price;
+        if (grossAmount.trim()) payload.gross_amount_inr = grossAmount.trim();
+      } else {
+        payload.gross_amount_inr = grossAmount.trim();
+      }
+      if (manualCurrentVal.trim()) {
+        payload.manual_current_value_inr = manualCurrentVal.trim();
+      }
+      await portfolioApi.addTransaction(portfolioId, payload);
       await refreshPortfolio(portfolioId);
+      setGrossAmount("");
+      setManualCurrentVal("");
       setUnits("");
       setPrice("");
       setNotes("");
-      setFeedback("Transaction recorded and FIFO holdings + XIRR recomputed.");
+      setFeedback("Transaction recorded and portfolio totals + XIRR recomputed.");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not record transaction.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function startEditHolding(h: PortfolioHoldingItem) {
+    setEditingHoldingId(h.holding_id);
+    setEditHoldingVal(h.manual_current_value_inr ?? h.current_value_inr ?? h.invested_amount_inr);
+    setError(null);
+  }
+
+  async function saveHoldingValuation(
+    holdingId: string,
+    mode: "manual" | "nav",
+    manualVal?: string,
+  ) {
+    if (!portfolioId) return;
+    setSaving(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      await portfolioApi.updateHoldingValuation(portfolioId, holdingId, {
+        valuation_mode: mode,
+        manual_current_value_inr: mode === "manual" ? manualVal : undefined,
+      });
+      setEditingHoldingId(null);
+      await refreshPortfolio(portfolioId);
+      setFeedback(
+        mode === "manual"
+          ? "Manual current value updated and P/L + XIRR recalculated."
+          : "Switched holding back to automatic AMFI NAV valuation.",
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not update valuation.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function startEditTxn(t: PortfolioTransactionItem) {
+    setEditingTxnId(t.id);
+    setEditTxnType(
+      t.txn_type === "buy" || t.txn_type === "sell" || t.txn_type === "sip" ? t.txn_type : "buy",
+    );
+    setEditTxnDate(t.txn_date);
+    setEditTxnAmount(t.gross_amount_inr);
+    const hasUnits = Boolean(t.units && t.price_per_unit);
+    setEditTxnTrackUnits(hasUnits);
+    setEditTxnUnits(t.units ?? "");
+    setEditTxnPrice(t.price_per_unit ?? "");
+    setEditTxnNotes(t.notes ?? "");
+    setError(null);
+  }
+
+  async function handleSaveEditTxn(txnId: string) {
+    if (!portfolioId) return;
+    setSaving(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const payload: Parameters<typeof portfolioApi.updateTransaction>[2] = {
+        txn_type: editTxnType,
+        txn_date: editTxnDate,
+        notes: editTxnNotes,
+      };
+      if (editTxnTrackUnits && editTxnUnits.trim() && editTxnPrice.trim()) {
+        payload.units = editTxnUnits.trim();
+        payload.price_per_unit = editTxnPrice.trim();
+        payload.clear_units = false;
+      } else {
+        payload.clear_units = true;
+        payload.gross_amount_inr = editTxnAmount.trim();
+      }
+      await portfolioApi.updateTransaction(portfolioId, txnId, payload);
+      setEditingTxnId(null);
+      await refreshPortfolio(portfolioId);
+      setFeedback("Transaction updated and holdings + XIRR recalculated.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not update transaction.");
     } finally {
       setSaving(false);
     }
@@ -192,7 +300,8 @@ export default function PortfolioPage() {
             {summary.portfolio.name}
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Valued against official AMFI daily NAVs using Indian FIFO lot accounting and exact XIRR.
+            Track by Invested Amount (₹) + Current Value (₹), or optionally by Units &amp; official
+            AMFI daily NAV.
           </p>
         </div>
         <button
@@ -276,9 +385,7 @@ export default function PortfolioPage() {
         </div>
       )}
       {error && (
-        <div className="mt-4 rounded-xl bg-rose-50 px-4 py-3 text-sm text-rose-800">
-          {error}
-        </div>
+        <div className="mt-4 rounded-xl bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</div>
       )}
 
       {/* Tab 1: Holdings */}
@@ -291,8 +398,8 @@ export default function PortfolioPage() {
                 No actual holdings recorded yet
               </h2>
               <p className="mt-1 text-sm text-slate-600">
-                Once you make your first real mutual fund SIP or lump-sum investment, record it
-                under <strong>Transactions</strong> to track live value and XIRR.
+                Record your mutual fund investment under <strong>Transactions</strong> by entering
+                the amount invested (₹) and current value (₹) — no units required.
               </p>
             </div>
           ) : (
@@ -301,60 +408,143 @@ export default function PortfolioPage() {
                 <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                   <tr>
                     <th className="px-4 py-3">Scheme</th>
-                    <th className="px-4 py-3 text-right">Units</th>
-                    <th className="px-4 py-3 text-right">Avg Cost / NAV</th>
+                    <th className="px-4 py-3 text-right">Units / Mode</th>
                     <th className="px-4 py-3 text-right">Invested</th>
                     <th className="px-4 py-3 text-right">Current Value</th>
                     <th className="px-4 py-3 text-right">Gain / XIRR</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {summary.holdings.map((h) => (
-                    <tr key={h.holding_id} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-3">
-                        <Link
-                          href={`/mutual-funds/${h.scheme_code}`}
-                          className="font-semibold text-slate-900 hover:text-emerald-700 hover:underline"
-                        >
-                          {h.scheme_name}
-                        </Link>
-                        <div className="mt-1 flex items-center gap-2">
-                          <span className="text-slate-500">{h.scheme_code}</span>
-                          <FreshnessBadge
-                            freshness={h.freshness}
-                            asOfDate={h.latest_nav_date}
-                          />
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono">{h.total_units}</td>
-                      <td className="px-4 py-3 text-right font-mono">
-                        ₹{h.avg_cost_price}
-                        <div className="text-[11px] text-slate-500">
-                          NAV: {h.latest_nav ? `₹${h.latest_nav}` : "—"}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono">
-                        {formatINR(h.invested_amount_inr, { masked: privacyMasked })}
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono font-semibold text-slate-900">
-                        {formatINR(h.current_value_inr, { masked: privacyMasked })}
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono">
-                        <div
-                          className={
-                            Number(h.unrealized_gain_inr ?? 0) >= 0
-                              ? "font-semibold text-emerald-700"
-                              : "font-semibold text-rose-700"
-                          }
-                        >
-                          {formatINR(h.unrealized_gain_inr, { masked: privacyMasked })}
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          XIRR: {h.xirr_pct ? `${h.xirr_pct}%` : "<30d"}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                  {summary.holdings.map((h) => {
+                    const isEditing = editingHoldingId === h.holding_id;
+                    return (
+                      <tr key={h.holding_id} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-3">
+                          <Link
+                            href={`/mutual-funds/${h.scheme_code}`}
+                            className="font-semibold text-slate-900 hover:text-emerald-700 hover:underline"
+                          >
+                            {h.scheme_name}
+                          </Link>
+                          <div className="mt-1 flex flex-wrap items-center gap-2">
+                            <span className="text-slate-500">{h.scheme_code}</span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                h.valuation_mode === "manual"
+                                  ? "bg-amber-50 text-amber-900 ring-1 ring-amber-200"
+                                  : "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200"
+                              }`}
+                            >
+                              {h.valuation_mode === "manual" ? "Manual Value" : "Auto AMFI NAV"}
+                            </span>
+                            {h.valuation_mode === "nav" && (
+                              <FreshnessBadge
+                                freshness={h.freshness}
+                                asOfDate={h.latest_nav_date}
+                              />
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono">
+                          {h.total_units ? (
+                            <>
+                              <div>{h.total_units}</div>
+                              <div className="text-[11px] text-slate-500">
+                                Avg ₹{h.avg_cost_price} · NAV {h.latest_nav ? `₹${h.latest_nav}` : "—"}
+                              </div>
+                            </>
+                          ) : (
+                            <span className="font-sans text-slate-500">Amount-only (₹)</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono">
+                          {formatINR(h.invested_amount_inr, { masked: privacyMasked })}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          {isEditing ? (
+                            <div className="flex flex-col items-end gap-1.5">
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  value={editHoldingVal}
+                                  onChange={(e) => setEditHoldingVal(e.target.value)}
+                                  className="w-28 rounded-lg border border-slate-300 px-2 py-1 text-right font-mono text-xs"
+                                  placeholder="Current ₹"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={saving || !editHoldingVal.trim()}
+                                  onClick={() =>
+                                    void saveHoldingValuation(
+                                      h.holding_id,
+                                      "manual",
+                                      editHoldingVal.trim(),
+                                    )
+                                  }
+                                  className="rounded-lg bg-emerald-700 p-1 text-white hover:bg-emerald-800 disabled:opacity-50"
+                                  title="Save manual current value"
+                                >
+                                  <Check className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingHoldingId(null)}
+                                  className="rounded-lg bg-slate-100 p-1 text-slate-600 hover:bg-slate-200"
+                                  title="Cancel"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                              {h.total_units && (
+                                <button
+                                  type="button"
+                                  disabled={saving}
+                                  onClick={() => void saveHoldingValuation(h.holding_id, "nav")}
+                                  className="text-[11px] font-medium text-emerald-700 hover:underline"
+                                >
+                                  Switch back to Auto AMFI NAV
+                                </button>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="flex flex-col items-end">
+                              <span className="font-mono font-semibold text-slate-900">
+                                {h.current_value_inr
+                                  ? formatINR(h.current_value_inr, { masked: privacyMasked })
+                                  : "Not set"}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => startEditHolding(h)}
+                                className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 hover:underline"
+                              >
+                                <Pencil className="h-3 w-3" /> Update Value
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono">
+                          <div
+                            className={
+                              Number(h.unrealized_gain_inr ?? 0) >= 0
+                                ? "font-semibold text-emerald-700"
+                                : "font-semibold text-rose-700"
+                            }
+                          >
+                            {h.unrealized_gain_inr !== null
+                              ? formatINR(h.unrealized_gain_inr, { masked: privacyMasked })
+                              : "—"}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {h.absolute_return_pct ? `${h.absolute_return_pct}% · ` : ""}
+                            XIRR: {h.xirr_pct ? `${h.xirr_pct}%` : "<30d"}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -370,6 +560,9 @@ export default function PortfolioPage() {
             className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
           >
             <h2 className="text-sm font-semibold text-slate-900">Record Manual Transaction</h2>
+            <p className="text-xs text-slate-500">
+              Just enter how much you invested (₹) and your current value (₹). No units required!
+            </p>
             <div>
               <label className="block text-xs text-slate-600">AMFI Scheme Code</label>
               <input
@@ -405,32 +598,78 @@ export default function PortfolioPage() {
                 />
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-2">
+
+            {!trackUnits ? (
               <div>
-                <label className="block text-xs text-slate-600">Units</label>
+                <label className="block text-xs text-slate-600">
+                  Amount {txnType === "sell" ? "Redeemed" : "Invested"} (₹)
+                </label>
                 <input
                   type="number"
-                  step="0.0001"
+                  step="0.01"
                   required
-                  min="0.0001"
-                  value={units}
-                  onChange={(e) => setUnits(e.target.value)}
+                  min="1"
+                  value={grossAmount}
+                  onChange={(e) => setGrossAmount(e.target.value)}
+                  placeholder="e.g., 10000"
                   className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
                 />
               </div>
-              <div>
-                <label className="block text-xs text-slate-600">Purchase/Sell NAV (₹)</label>
-                <input
-                  type="number"
-                  step="0.0001"
-                  required
-                  min="0.0001"
-                  value={price}
-                  onChange={(e) => setPrice(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                />
+            ) : (
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs text-slate-600">Units</label>
+                  <input
+                    type="number"
+                    step="0.0001"
+                    required
+                    min="0.0001"
+                    value={units}
+                    onChange={(e) => setUnits(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-600">Purchase/Sell NAV (₹)</label>
+                  <input
+                    type="number"
+                    step="0.0001"
+                    required
+                    min="0.0001"
+                    value={price}
+                    onChange={(e) => setPrice(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
               </div>
+            )}
+
+            <div>
+              <label className="block text-xs text-slate-600">
+                Current Value of Holding (₹){" "}
+                <span className="text-slate-400">(optional — overrides NAV)</span>
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={manualCurrentVal}
+                onChange={(e) => setManualCurrentVal(e.target.value)}
+                placeholder="e.g., 10650"
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+              />
             </div>
+
+            <label className="flex items-center gap-2 pt-1 text-xs text-slate-600">
+              <input
+                type="checkbox"
+                checked={trackUnits}
+                onChange={(e) => setTrackUnits(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              Optional: Track by Units &amp; Purchase NAV instead
+            </label>
+
             <div>
               <label className="block text-xs text-slate-600">Notes (optional)</label>
               <input
@@ -455,32 +694,163 @@ export default function PortfolioPage() {
               <p className="mt-3 text-xs text-slate-500">No transactions recorded yet.</p>
             ) : (
               <div className="mt-3 space-y-2.5">
-                {txns.map((t) => (
-                  <div
-                    key={t.id}
-                    className="flex items-center justify-between rounded-xl border border-slate-200 p-3 text-xs"
-                  >
-                    <div>
-                      <div className="font-semibold text-slate-900">
-                        <span className="uppercase text-emerald-700">{t.txn_type}</span> ·{" "}
-                        {t.scheme_name}
+                {txns.map((t) => {
+                  const isEditing = editingTxnId === t.id;
+                  if (isEditing) {
+                    return (
+                      <div
+                        key={t.id}
+                        className="space-y-3 rounded-xl border border-emerald-300 bg-emerald-50/40 p-3.5 text-xs"
+                      >
+                        <div className="font-semibold text-slate-900">
+                          Editing: {t.scheme_name} ({t.scheme_code})
+                        </div>
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                          <div>
+                            <label className="block text-[11px] text-slate-600">Type</label>
+                            <select
+                              value={editTxnType}
+                              onChange={(e) =>
+                                setEditTxnType(e.target.value as typeof editTxnType)
+                              }
+                              className="mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                            >
+                              <option value="sip">SIP</option>
+                              <option value="buy">Lump Sum Buy</option>
+                              <option value="sell">Redeem / Sell</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-600">Date</label>
+                            <input
+                              type="date"
+                              value={editTxnDate}
+                              onChange={(e) => setEditTxnDate(e.target.value)}
+                              className="mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                            />
+                          </div>
+                          {!editTxnTrackUnits && (
+                            <div>
+                              <label className="block text-[11px] text-slate-600">
+                                Amount (₹)
+                              </label>
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="1"
+                                value={editTxnAmount}
+                                onChange={(e) => setEditTxnAmount(e.target.value)}
+                                className="mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                              />
+                            </div>
+                          )}
+                        </div>
+                        {editTxnTrackUnits && (
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[11px] text-slate-600">Units</label>
+                              <input
+                                type="number"
+                                step="0.0001"
+                                min="0.0001"
+                                value={editTxnUnits}
+                                onChange={(e) => setEditTxnUnits(e.target.value)}
+                                className="mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] text-slate-600">NAV (₹)</label>
+                              <input
+                                type="number"
+                                step="0.0001"
+                                min="0.0001"
+                                value={editTxnPrice}
+                                onChange={(e) => setEditTxnPrice(e.target.value)}
+                                className="mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                              />
+                            </div>
+                          </div>
+                        )}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="flex items-center gap-1.5 text-[11px] text-slate-600">
+                            <input
+                              type="checkbox"
+                              checked={editTxnTrackUnits}
+                              onChange={(e) => setEditTxnTrackUnits(e.target.checked)}
+                            />
+                            Track with Units &amp; NAV
+                          </label>
+                          <input
+                            type="text"
+                            value={editTxnNotes}
+                            onChange={(e) => setEditTxnNotes(e.target.value)}
+                            placeholder="Notes"
+                            className="flex-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs"
+                          />
+                        </div>
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingTxnId(null)}
+                            className="rounded-lg border border-slate-300 bg-white px-3 py-1 font-medium text-slate-700 hover:bg-slate-50"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() => void handleSaveEditTxn(t.id)}
+                            className="rounded-lg bg-emerald-700 px-3 py-1 font-medium text-white hover:bg-emerald-800 disabled:opacity-60"
+                          >
+                            {saving ? "Saving..." : "Save Changes"}
+                          </button>
+                        </div>
                       </div>
-                      <div className="mt-0.5 text-slate-600">
-                        {t.txn_date} · {t.units} units @ ₹{t.price_per_unit} ={" "}
-                        <strong>
-                          {formatINR(t.gross_amount_inr, { masked: privacyMasked })}
-                        </strong>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={t.id}
+                      className="flex items-center justify-between rounded-xl border border-slate-200 p-3 text-xs"
+                    >
+                      <div>
+                        <div className="font-semibold text-slate-900">
+                          <span className="uppercase text-emerald-700">{t.txn_type}</span> ·{" "}
+                          {t.scheme_name}
+                        </div>
+                        <div className="mt-0.5 text-slate-600">
+                          {t.txn_date} ·{" "}
+                          {t.units && t.price_per_unit
+                            ? `${t.units} units @ ₹${t.price_per_unit} = `
+                            : "Amount-only · "}
+                          <strong>
+                            {formatINR(t.gross_amount_inr, { masked: privacyMasked })}
+                          </strong>
+                          {t.notes ? <span className="text-slate-400"> · {t.notes}</span> : null}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => startEditTxn(t)}
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                          title="Edit transaction"
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteTxn(t.id)}
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                          title="Delete transaction"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleDeleteTxn(t.id)}
-                      className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

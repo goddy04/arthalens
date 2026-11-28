@@ -488,8 +488,10 @@ export interface PortfolioHoldingItem {
   sebi_sub_category: string | null;
   plan_type: string;
   tax_category: string;
-  total_units: string;
-  avg_cost_price: string;
+  total_units: string | null;
+  avg_cost_price: string | null;
+  valuation_mode: "manual" | "nav";
+  manual_current_value_inr: string | null;
   latest_nav: string | null;
   latest_nav_date: string | null;
   freshness: "current" | "delayed" | "stale";
@@ -523,8 +525,8 @@ export interface PortfolioTransactionItem {
   scheme_name: string;
   txn_type: string;
   txn_date: string;
-  units: string;
-  price_per_unit: string;
+  units: string | null;
+  price_per_unit: string | null;
   gross_amount_inr: string;
   charges_inr: string;
   entry_source: string;
@@ -564,8 +566,10 @@ export const portfolioApi = {
       scheme_code: string;
       txn_type: "buy" | "sell" | "sip" | "switch_in" | "switch_out" | "dividend_reinvest";
       txn_date: string;
-      units: string;
-      price_per_unit: string;
+      gross_amount_inr?: string;
+      units?: string;
+      price_per_unit?: string;
+      manual_current_value_inr?: string;
       charges_inr?: string;
       notes?: string;
     },
@@ -574,6 +578,42 @@ export const portfolioApi = {
       `/api/v1/portfolios/${portfolioId}/transactions`,
       { method: "POST", body: JSON.stringify(payload) },
     ),
+  updateTransaction: (
+    portfolioId: string,
+    txnId: string,
+    payload: {
+      txn_type?: "buy" | "sell" | "sip" | "switch_in" | "switch_out" | "dividend_reinvest";
+      txn_date?: string;
+      gross_amount_inr?: string;
+      units?: string;
+      price_per_unit?: string;
+      clear_units?: boolean;
+      charges_inr?: string;
+      notes?: string;
+    },
+  ) =>
+    apiRequest<PortfolioTransactionItem>(
+      `/api/v1/portfolios/${portfolioId}/transactions/${txnId}`,
+      { method: "PATCH", body: JSON.stringify(payload) },
+    ),
+  updateHoldingValuation: (
+    portfolioId: string,
+    holdingId: string,
+    payload: {
+      valuation_mode: "manual" | "nav";
+      manual_current_value_inr?: string;
+    },
+  ) =>
+    apiRequest<{
+      holding_id: string;
+      valuation_mode: "manual" | "nav";
+      current_value_inr: string | null;
+      unrealized_gain_inr: string | null;
+      xirr_pct: string | null;
+    }>(`/api/v1/portfolios/${portfolioId}/holdings/${holdingId}/valuation`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
   deleteTransaction: (portfolioId: string, txnId: string) =>
     apiRequest<{ deleted: boolean }>(`/api/v1/portfolios/${portfolioId}/transactions/${txnId}`, {
       method: "DELETE",

@@ -50,9 +50,9 @@ class Portfolio(Base):
 class PortfolioTransaction(Base):
     __tablename__ = "portfolio_transactions"
     __table_args__ = (
-        CheckConstraint("units > 0", name="ck_txn_units_positive"),
-        CheckConstraint("price_per_unit >= 0", name="ck_txn_price_non_neg"),
-        CheckConstraint("gross_amount_inr >= 0", name="ck_txn_amount_non_neg"),
+        CheckConstraint("units IS NULL OR units > 0", name="ck_txn_units_positive"),
+        CheckConstraint("price_per_unit IS NULL OR price_per_unit >= 0", name="ck_txn_price_non_neg"),
+        CheckConstraint("gross_amount_inr > 0", name="ck_txn_amount_non_neg"),
         Index("ix_portfolio_txns_portfolio_date", "portfolio_id", "txn_date"),
         UniqueConstraint("portfolio_id", "external_ref_hash", name="uq_portfolio_txn_idempotency"),
     )
@@ -75,8 +75,8 @@ class PortfolioTransaction(Base):
         String(24), nullable=False
     )  # buy | sell | sip | switch_in | switch_out | dividend_reinvest
     txn_date: Mapped[date] = mapped_column(Date, nullable=False)
-    units: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
-    price_per_unit: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    units: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
+    price_per_unit: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
     gross_amount_inr: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
     charges_inr: Mapped[Decimal] = mapped_column(
         Numeric(18, 4), nullable=False, default=Decimal("0")
@@ -137,9 +137,13 @@ class PortfolioHolding(Base):
         UUID(as_uuid=True), ForeignKey("mutual_fund_schemes.id", ondelete="RESTRICT"), nullable=True
     )
     stock_symbol: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    total_units: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
-    avg_cost_price: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    total_units: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
+    avg_cost_price: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), nullable=True)
     invested_amount_inr: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    manual_current_value_inr: Mapped[Decimal | None] = mapped_column(Numeric(18, 4), nullable=True)
+    valuation_mode: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="nav"
+    )  # manual | nav
     current_value_inr: Mapped[Decimal | None] = mapped_column(Numeric(18, 4), nullable=True)
     unrealized_gain_inr: Mapped[Decimal | None] = mapped_column(Numeric(18, 4), nullable=True)
     realized_gain_inr: Mapped[Decimal] = mapped_column(

@@ -70,12 +70,43 @@ async def _get_owned_portfolio(session: DbSession, user_id: UUID, portfolio_id: 
     return portfolio
 
 
+def _is_holding_active(holding: PortfolioHolding) -> bool:
+    if holding.total_units is not None:
+        return holding.total_units > Decimal("0")
+    return holding.invested_amount_inr > Decimal("0")
+
+
+def _resolve_holding_valuation(
+    holding: PortfolioHolding, scheme: MutualFundScheme
+) -> tuple[Decimal | None, Decimal | None]:
+    """Return (current_value_inr, unrealized_gain_inr) honoring manual vs AMFI NAV valuation mode."""
+    if not _is_holding_active(holding):
+        return Decimal("0.00"), Decimal("0.00")
+
+    if holding.valuation_mode == "manual":
+        if holding.manual_current_value_inr is None:
+            return None, None
+        curr_val = holding.manual_current_value_inr.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        unreal = (curr_val - holding.invested_amount_inr).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        return curr_val, unreal
+
+    if holding.total_units is not None and scheme.latest_nav is not None:
+        curr_val = (holding.total_units * scheme.latest_nav).quantize(
+            TWO_DP, rounding=ROUND_HALF_UP
+        )
+        unreal = (curr_val - holding.invested_amount_inr).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        return curr_val, unreal
+    return None, None
+
+
 async def _rebuild_scheme_holding(
     session: DbSession,
     *,
     user_id: UUID,
     portfolio_id: UUID,
     scheme: MutualFundScheme,
+    manual_current_value_override: Decimal | None = None,
+    valuation_mode_override: str | None = None,
 ) -> PortfolioHolding | None:
     """Deterministically rebuild FIFO tax lots and PortfolioHolding for one mutual fund scheme."""
     txns = (
@@ -88,6 +119,17 @@ async def _rebuild_scheme_holding(
             .order_by(PortfolioTransaction.txn_date.asc(), PortfolioTransaction.created_at.asc())
         )
     ).scalars().all()
+
+    prev_holding = (
+        await session.execute(
+            select(PortfolioHolding).where(
+                PortfolioHolding.portfolio_id == portfolio_id,
+                PortfolioHolding.scheme_id == scheme.id,
+            )
+        )
+    ).scalar_one_or_none()
+    prev_manual_val = prev_holding.manual_current_value_inr if prev_holding else None
+    prev_val_mode = prev_holding.valuation_mode if prev_holding else None
 
     # Clear old lots & holding row for this scheme before deterministic replay
     await session.execute(
@@ -133,22 +175,61 @@ async def _rebuild_scheme_holding(
             )
         )
 
+    # Determine valuation mode & manual current value
+    if valuation_mode_override is not None:
+        valuation_mode = valuation_mode_override if rec.has_units else "manual"
+    elif manual_current_value_override is not None:
+        valuation_mode = "manual"
+    elif not rec.has_units:
+        valuation_mode = "manual"
+    elif prev_val_mode is not None:
+        valuation_mode = prev_val_mode
+    else:
+        valuation_mode = "nav"
+
+    if manual_current_value_override is not None:
+        manual_val: Decimal | None = manual_current_value_override
+    elif valuation_mode_override == "nav":
+        manual_val = None
+    else:
+        manual_val = prev_manual_val
+
     current_value: Decimal | None = None
     unrealized_gain: Decimal | None = None
     xirr_pct: Decimal | None = None
+    valued_as_of: date | None = None
 
-    if rec.total_units > Decimal("0") and scheme.latest_nav is not None:
-        current_value = (rec.total_units * scheme.latest_nav).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+    is_active = (
+        rec.total_units > Decimal("0")
+        if rec.has_units and rec.total_units is not None
+        else rec.invested_amount_inr > Decimal("0")
+    )
+
+    if not is_active:
+        current_value = Decimal("0.00")
+        unrealized_gain = Decimal("0.00")
+        xirr_pct = compute_xirr(rec.cashflows)
+        valued_as_of = date.today()
+    elif valuation_mode == "manual":
+        if manual_val is not None:
+            current_value = manual_val.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+            unrealized_gain = (current_value - rec.invested_amount_inr).quantize(
+                TWO_DP, rounding=ROUND_HALF_UP
+            )
+            xirr_flows = list(rec.cashflows) + [(date.today(), current_value)]
+            xirr_pct = compute_xirr(xirr_flows)
+            valued_as_of = date.today()
+    elif rec.total_units is not None and scheme.latest_nav is not None:
+        current_value = (rec.total_units * scheme.latest_nav).quantize(
+            TWO_DP, rounding=ROUND_HALF_UP
+        )
         unrealized_gain = (current_value - rec.invested_amount_inr).quantize(
             TWO_DP, rounding=ROUND_HALF_UP
         )
         valuation_date = scheme.latest_nav_date or date.today()
         xirr_flows = list(rec.cashflows) + [(valuation_date, current_value)]
         xirr_pct = compute_xirr(xirr_flows)
-    elif rec.total_units == Decimal("0"):
-        current_value = Decimal("0.00")
-        unrealized_gain = Decimal("0.00")
-        xirr_pct = compute_xirr(rec.cashflows)
+        valued_as_of = scheme.latest_nav_date
 
     holding = PortfolioHolding(
         user_id=user_id,
@@ -158,11 +239,13 @@ async def _rebuild_scheme_holding(
         total_units=rec.total_units,
         avg_cost_price=rec.avg_cost_price,
         invested_amount_inr=rec.invested_amount_inr,
+        manual_current_value_inr=manual_val,
+        valuation_mode=valuation_mode,
         current_value_inr=current_value,
         unrealized_gain_inr=unrealized_gain,
         realized_gain_inr=rec.realized_gain_inr,
         xirr_pct=xirr_pct,
-        valued_as_of=scheme.latest_nav_date,
+        valued_as_of=valued_as_of,
     )
     session.add(holding)
     await session.flush()
@@ -178,11 +261,29 @@ class TransactionCreateRequest(BaseModel):
     scheme_code: str = Field(min_length=1, max_length=24)
     txn_type: Literal["buy", "sell", "sip", "switch_in", "switch_out", "dividend_reinvest"] = "sip"
     txn_date: date
-    units: Decimal = Field(gt=Decimal("0"))
-    price_per_unit: Decimal = Field(gt=Decimal("0"))
+    gross_amount_inr: Decimal | None = Field(default=None, gt=Decimal("0"))
+    units: Decimal | None = Field(default=None, gt=Decimal("0"))
+    price_per_unit: Decimal | None = Field(default=None, gt=Decimal("0"))
+    manual_current_value_inr: Decimal | None = Field(default=None, ge=Decimal("0"))
     charges_inr: Decimal = Field(default=Decimal("0"), ge=Decimal("0"))
     notes: str | None = Field(default=None, max_length=300)
     idempotency_key: str | None = Field(default=None, max_length=64)
+
+
+class TransactionUpdateRequest(BaseModel):
+    txn_type: Literal["buy", "sell", "sip", "switch_in", "switch_out", "dividend_reinvest"] | None = None
+    txn_date: date | None = None
+    gross_amount_inr: Decimal | None = Field(default=None, gt=Decimal("0"))
+    units: Decimal | None = Field(default=None, gt=Decimal("0"))
+    price_per_unit: Decimal | None = Field(default=None, gt=Decimal("0"))
+    clear_units: bool = False
+    charges_inr: Decimal | None = Field(default=None, ge=Decimal("0"))
+    notes: str | None = Field(default=None, max_length=300)
+
+
+class HoldingValuationUpdateRequest(BaseModel):
+    valuation_mode: Literal["manual", "nav"]
+    manual_current_value_inr: Decimal | None = Field(default=None, ge=Decimal("0"))
 
 
 class SipCreateRequest(BaseModel):
@@ -278,26 +379,18 @@ async def get_portfolio_summary(
     allocation_by_tax: dict[str, Decimal] = {}
 
     for holding, scheme in rows:
-        # Refresh valuation dynamically against the latest AMFI NAV on read
-        curr_val: Decimal | None = None
-        unreal: Decimal | None = None
-        if holding.total_units > Decimal("0") and scheme.latest_nav is not None:
-            curr_val = (holding.total_units * scheme.latest_nav).quantize(
-                TWO_DP, rounding=ROUND_HALF_UP
-            )
-            unreal = (curr_val - holding.invested_amount_inr).quantize(
-                TWO_DP, rounding=ROUND_HALF_UP
-            )
-        elif holding.total_units == Decimal("0"):
-            curr_val = Decimal("0.00")
-            unreal = Decimal("0.00")
+        curr_val, unreal = _resolve_holding_valuation(holding, scheme)
+        active = _is_holding_active(holding)
 
         total_invested += holding.invested_amount_inr
         total_realized += holding.realized_gain_inr
-        if curr_val is not None:
-            total_current += curr_val
+        # For portfolio totals, use curr_val when available; if an amount-only holding has no
+        # manual current value set yet, count it at invested cost so totals don't show a fake -100% loss.
+        effective_val = curr_val if curr_val is not None else (holding.invested_amount_inr if active else Decimal("0"))
+        if effective_val > Decimal("0"):
+            total_current += effective_val
             allocation_by_tax[scheme.tax_category] = (
-                allocation_by_tax.get(scheme.tax_category, Decimal("0")) + curr_val
+                allocation_by_tax.get(scheme.tax_category, Decimal("0")) + effective_val
             )
 
         abs_ret_pct: Decimal | None = None
@@ -306,7 +399,7 @@ async def get_portfolio_summary(
                 TWO_DP, rounding=ROUND_HALF_UP
             )
 
-        if holding.total_units > Decimal("0"):
+        if active:
             holdings_out.append(
                 {
                     "holding_id": str(holding.id),
@@ -316,8 +409,10 @@ async def get_portfolio_summary(
                     "sebi_sub_category": scheme.sebi_sub_category,
                     "plan_type": scheme.plan_type,
                     "tax_category": scheme.tax_category,
-                    "total_units": f"{holding.total_units:.4f}",
-                    "avg_cost_price": f"{holding.avg_cost_price:.4f}",
+                    "total_units": f"{holding.total_units:.4f}" if holding.total_units is not None else None,
+                    "avg_cost_price": f"{holding.avg_cost_price:.4f}" if holding.avg_cost_price is not None else None,
+                    "valuation_mode": holding.valuation_mode,
+                    "manual_current_value_inr": _fmt(holding.manual_current_value_inr),
                     "latest_nav": _fmt(scheme.latest_nav, 4),
                     "latest_nav_date": (
                         scheme.latest_nav_date.isoformat() if scheme.latest_nav_date else None
@@ -412,8 +507,8 @@ async def list_transactions(
                 "scheme_name": s.scheme_name,
                 "txn_type": t.txn_type,
                 "txn_date": t.txn_date.isoformat(),
-                "units": f"{t.units:.4f}",
-                "price_per_unit": f"{t.price_per_unit:.4f}",
+                "units": f"{t.units:.4f}" if t.units is not None else None,
+                "price_per_unit": f"{t.price_per_unit:.4f}" if t.price_per_unit is not None else None,
                 "gross_amount_inr": f"{t.gross_amount_inr:.2f}",
                 "charges_inr": f"{t.charges_inr:.2f}",
                 "entry_source": t.entry_source,
@@ -450,7 +545,27 @@ async def add_transaction(
             detail=f"Mutual fund scheme '{payload.scheme_code}' not found. Sync AMFI first.",
         )
 
-    gross_amount = (payload.units * payload.price_per_unit).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+    # Support Amount-Only mode (no units required) OR Units + Purchase NAV mode
+    if payload.units is not None and payload.price_per_unit is not None:
+        gross_amount = (
+            payload.gross_amount_inr.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+            if payload.gross_amount_inr is not None
+            else (payload.units * payload.price_per_unit).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        )
+        units_val: Decimal | None = payload.units
+        price_val: Decimal | None = payload.price_per_unit
+    elif payload.gross_amount_inr is not None:
+        gross_amount = payload.gross_amount_inr.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        units_val = None
+        price_val = None
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "code": "AMOUNT_OR_UNITS_REQUIRED",
+                "message": "Enter either Amount Invested (₹) or both Units and Purchase NAV.",
+            },
+        )
 
     ref_hash: str | None = None
     if payload.idempotency_key:
@@ -474,8 +589,8 @@ async def add_transaction(
         scheme_id=scheme.id,
         txn_type=payload.txn_type,
         txn_date=payload.txn_date,
-        units=payload.units,
-        price_per_unit=payload.price_per_unit,
+        units=units_val,
+        price_per_unit=price_val,
         gross_amount_inr=gross_amount,
         charges_inr=payload.charges_inr,
         entry_source="manual",
@@ -487,7 +602,11 @@ async def add_transaction(
 
     try:
         await _rebuild_scheme_holding(
-            session, user_id=user.id, portfolio_id=portfolio.id, scheme=scheme
+            session,
+            user_id=user.id,
+            portfolio_id=portfolio.id,
+            scheme=scheme,
+            manual_current_value_override=payload.manual_current_value_inr,
         )
     except InsufficientUnitsError as exc:
         await session.rollback()
@@ -511,6 +630,163 @@ async def add_transaction(
             "id": str(txn.id),
             "scheme_code": scheme.amfi_scheme_code,
             "gross_amount_inr": f"{gross_amount:.2f}",
+        }
+    )
+
+
+@router.patch("/{portfolio_id}/transactions/{txn_id}", dependencies=[CsrfProtected])
+async def update_transaction(
+    portfolio_id: UUID,
+    txn_id: UUID,
+    payload: TransactionUpdateRequest,
+    request: Request,
+    user: CurrentUser,
+    session: DbSession,
+) -> dict[str, Any]:
+    """Edit an existing ledger transaction and atomically rebuild FIFO lots & holding totals."""
+    portfolio = await _get_owned_portfolio(session, user.id, portfolio_id)
+    res = await session.execute(
+        select(PortfolioTransaction).where(
+            PortfolioTransaction.id == txn_id,
+            PortfolioTransaction.portfolio_id == portfolio.id,
+            PortfolioTransaction.user_id == user.id,
+        )
+    )
+    txn = res.scalar_one_or_none()
+    if txn is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Transaction not found.")
+
+    if payload.txn_type is not None:
+        txn.txn_type = payload.txn_type
+    if payload.txn_date is not None:
+        txn.txn_date = payload.txn_date
+    if payload.charges_inr is not None:
+        txn.charges_inr = payload.charges_inr
+    if payload.notes is not None:
+        txn.notes = payload.notes.strip() or None
+
+    if payload.clear_units:
+        txn.units = None
+        txn.price_per_unit = None
+        if payload.gross_amount_inr is not None:
+            txn.gross_amount_inr = payload.gross_amount_inr.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+    else:
+        if payload.units is not None:
+            txn.units = payload.units
+        if payload.price_per_unit is not None:
+            txn.price_per_unit = payload.price_per_unit
+        if payload.gross_amount_inr is not None:
+            txn.gross_amount_inr = payload.gross_amount_inr.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        elif (
+            (payload.units is not None or payload.price_per_unit is not None)
+            and txn.units is not None
+            and txn.price_per_unit is not None
+        ):
+            txn.gross_amount_inr = (txn.units * txn.price_per_unit).quantize(
+                TWO_DP, rounding=ROUND_HALF_UP
+            )
+
+    await session.flush()
+    scheme = (
+        await session.execute(select(MutualFundScheme).where(MutualFundScheme.id == txn.scheme_id))
+    ).scalar_one()
+
+    try:
+        await _rebuild_scheme_holding(
+            session, user_id=user.id, portfolio_id=portfolio.id, scheme=scheme
+        )
+    except InsufficientUnitsError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "code": "EDIT_BREAKS_SELL_LEDGER",
+                "message": f"This edit would leave a later sell invalid: {exc}",
+            },
+        ) from exc
+
+    await write_audit_log(
+        session,
+        action="TRANSACTION_UPDATED",
+        entity_type="portfolio_transaction",
+        entity_id=str(txn.id),
+        user_id=user.id,
+        metadata={"scheme_code": scheme.amfi_scheme_code, "txn_type": txn.txn_type},
+        ip_address=request.client.host if request.client else None,
+    )
+    await session.commit()
+    return _envelope(
+        {
+            "id": str(txn.id),
+            "scheme_code": scheme.amfi_scheme_code,
+            "txn_type": txn.txn_type,
+            "txn_date": txn.txn_date.isoformat(),
+            "units": f"{txn.units:.4f}" if txn.units is not None else None,
+            "price_per_unit": f"{txn.price_per_unit:.4f}" if txn.price_per_unit is not None else None,
+            "gross_amount_inr": f"{txn.gross_amount_inr:.2f}",
+            "notes": txn.notes,
+        }
+    )
+
+
+@router.patch("/{portfolio_id}/holdings/{holding_id}/valuation", dependencies=[CsrfProtected])
+async def update_holding_valuation(
+    portfolio_id: UUID,
+    holding_id: UUID,
+    payload: HoldingValuationUpdateRequest,
+    user: CurrentUser,
+    session: DbSession,
+) -> dict[str, Any]:
+    """Set a manual Current Value (₹) override on a holding, or switch back to Auto AMFI NAV."""
+    portfolio = await _get_owned_portfolio(session, user.id, portfolio_id)
+    holding = (
+        await session.execute(
+            select(PortfolioHolding).where(
+                PortfolioHolding.id == holding_id,
+                PortfolioHolding.portfolio_id == portfolio.id,
+                PortfolioHolding.user_id == user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if holding is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Holding not found.")
+
+    if payload.valuation_mode == "manual" and payload.manual_current_value_inr is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Provide manual_current_value_inr when valuation_mode is 'manual'.",
+        )
+    if payload.valuation_mode == "nav" and holding.total_units is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "Cannot switch to Auto AMFI NAV because this holding is tracked by Amount (₹) "
+                "without units. Enter a manual Current Value (₹) instead."
+            ),
+        )
+
+    scheme = (
+        await session.execute(select(MutualFundScheme).where(MutualFundScheme.id == holding.scheme_id))
+    ).scalar_one()
+
+    rebuilt = await _rebuild_scheme_holding(
+        session,
+        user_id=user.id,
+        portfolio_id=portfolio.id,
+        scheme=scheme,
+        valuation_mode_override=payload.valuation_mode,
+        manual_current_value_override=(
+            payload.manual_current_value_inr if payload.valuation_mode == "manual" else None
+        ),
+    )
+    await session.commit()
+    return _envelope(
+        {
+            "holding_id": str(rebuilt.id) if rebuilt else str(holding_id),
+            "valuation_mode": rebuilt.valuation_mode if rebuilt else payload.valuation_mode,
+            "current_value_inr": _fmt(rebuilt.current_value_inr) if rebuilt else None,
+            "unrealized_gain_inr": _fmt(rebuilt.unrealized_gain_inr) if rebuilt else None,
+            "xirr_pct": _fmt(rebuilt.xirr_pct) if rebuilt else None,
         }
     )
 

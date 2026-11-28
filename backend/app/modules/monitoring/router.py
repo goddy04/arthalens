@@ -56,7 +56,7 @@ async def run_portfolio_monitoring_check(
             .join(MutualFundScheme, PortfolioHolding.scheme_id == MutualFundScheme.id)
             .where(
                 PortfolioHolding.portfolio_id == portfolio.id,
-                PortfolioHolding.total_units > Decimal("0"),
+                PortfolioHolding.invested_amount_inr > Decimal("0"),
             )
         )
     ).all()
@@ -64,11 +64,12 @@ async def run_portfolio_monitoring_check(
     tracked: list[TrackedHoldingInput] = []
     scheme_ids: list[tuple[str, UUID]] = []
     for h, s in rows:
-        curr_val = (
-            (h.total_units * s.latest_nav).quantize(Decimal("0.01"))
-            if s.latest_nav is not None
-            else h.invested_amount_inr
-        )
+        if h.valuation_mode == "manual" and h.manual_current_value_inr is not None:
+            curr_val = h.manual_current_value_inr.quantize(Decimal("0.01"))
+        elif h.total_units is not None and s.latest_nav is not None:
+            curr_val = (h.total_units * s.latest_nav).quantize(Decimal("0.01"))
+        else:
+            curr_val = h.invested_amount_inr
         tracked.append(
             TrackedHoldingInput(
                 scheme_code=s.amfi_scheme_code,

@@ -1,7 +1,7 @@
 # Development Progress Tracker
 
 **Project:** ArthaLens — AI-Powered Personal Wealth Management Platform (India)  
-**Current Phase:** Phase 2 Complete — Ready for Phase 3 (Personalized Portfolio Builder & Optimizer)  
+**Current Phase:** Phase 3 Complete — Ready for Phase 4 (Actual Portfolio Tracker, Manual Ledger, FIFO & XIRR)  
 **Last Updated:** 2026-11-28
 
 ---
@@ -16,7 +16,7 @@
 - [x] **Phase 0:** Environment setup, PostgreSQL 17, FastAPI + Alembic, Next.js 15 skeleton, GitHub repo (`goddy04/arthalens`), all tests passing
 - [x] **Phase 1:** Secure Auth (Argon2id + HttpOnly JWT + Rotating Refresh + CSRF + Audit), Financial Onboarding & Readiness Gate, Risk Tolerance Engine, Goal Planner & SIP Simulator (11 backend tests + frontend build green)
 - [x] **Phase 2:** Mutual Fund Data Engine (Official AMFI `NAVAll.txt` sync + lazy-cached MFapi.in history + AMC Excel/CSV holdings parser + Indian tax rules), Deterministic Quant Engine (CAGR, 3Y rolling, Sharpe, Sortino, Max Drawdown, Overlap %), MF Explorer, Fund Detail & Comparison UI (16 backend tests + frontend build green)
-- [ ] **Phase 3:** Personalized Portfolio Builder (Readiness Gate + Hypothetical Plans)
+- [x] **Phase 3:** Personalized Portfolio Builder (physically isolated hypothetical plans, Readiness Gate + Horizon × Risk matrix, live AMFI Direct Growth shortlisting, version history, Main Dashboard & Recommendations UI — 20 backend tests + frontend build green)
 - [ ] **Phase 4:** Actual Portfolio Tracker, Manual Ledger, FIFO Lots & XIRR
 - [ ] **Phase 5:** Stock Intelligence, Fundamental Red Flags & NSE Announcements
 - [ ] **Phase 6:** Portfolio Optimizer, Continuous Monitoring & In-App Alerts
@@ -48,8 +48,7 @@
 
 ## Next Steps
 
-1. Start **Phase 3: Personalized Portfolio Builder**:
-   - Create Alembic migration #3 for `portfolio_recommendations`, `recommendation_items`, and `recommendation_history` (physically isolated from actual holdings!).
-   - Build the deterministic Asset Allocation & Goal-Bucket Portfolio Builder (enforcing the Readiness Gate and never recommending pure equity for short-term ≤3y goals).
-   - Shortlist candidate Direct Growth mutual funds from the synced AMFI database with explicit rationale, risks, alternatives, and Conservative/Moderate/Aggressive projections.
-   - Build the Main Dashboard (planning view) and Investment Recommendation Page.
+1. Start **Phase 4: Actual Portfolio Tracker, Manual Entry, FIFO Tax Lots & XIRR**:
+   - Create Alembic migration #4 for `portfolios`, `portfolio_transactions`, `tax_lots`, `portfolio_holdings`, `sip_investments`, `goal_holding_allocations`, `watchlists`, and `watchlist_items` (strictly isolated from hypothetical recommendations!).
+   - Build exact `Decimal` Newton-Raphson **XIRR**, Indian **FIFO** capital-gains lot engine (STCG vs LTCG per SIP tranche), duplicate-transaction guard, and unit-sufficiency validation.
+   - Build the Portfolio Overview screen (Holdings, Manual Transaction Entry, SIP Manager, Watchlist) and connect real holdings into the Main Dashboard.

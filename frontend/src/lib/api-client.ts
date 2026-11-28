@@ -417,3 +417,57 @@ export const mfApi = {
       body: JSON.stringify({ scheme_codes: schemeCodes }),
     }),
 };
+
+export interface RecommendationLineItem {
+  id: string;
+  goal_id: string | null;
+  goal_name: string;
+  horizon_bucket: "short" | "medium" | "long";
+  asset_class: "equity" | "debt" | "hybrid" | "gold";
+  sebi_category: string;
+  candidate_scheme_code: string | null;
+  candidate_scheme_name: string | null;
+  allocation_pct: string;
+  monthly_amount_inr: string;
+  rationale: string[];
+  risks: string[];
+  alternatives: {
+    scheme_code: string;
+    scheme_name: string;
+    amc_name: string;
+    latest_nav: string;
+  }[];
+}
+
+export interface PortfolioRecommendationBundle {
+  id: string;
+  is_hypothetical: true;
+  version_number: number;
+  is_active_plan: boolean;
+  readiness_status: string;
+  risk_category_used: string;
+  monthly_investable_inr: string;
+  target_asset_allocation: Record<string, string>;
+  projections: Record<
+    string,
+    {
+      assumed_cagr_pct: string;
+      total_invested_5y_inr: string;
+      projected_value_5y_inr: string;
+      total_invested_10y_inr: string;
+      projected_value_10y_inr: string;
+    }
+  >;
+  guidance_notes: string[];
+  items: RecommendationLineItem[];
+  created_at: string;
+  disclaimer: string;
+}
+
+export const plannerApi = {
+  generate: () =>
+    apiRequest<PortfolioRecommendationBundle>("/api/v1/planner/generate", {
+      method: "POST",
+    }),
+  list: () => apiRequest<PortfolioRecommendationBundle[]>("/api/v1/planner/recommendations"),
+};

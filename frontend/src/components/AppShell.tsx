@@ -2,7 +2,18 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Eye, EyeOff, GitCompare, Layers, LogOut, Target, TrendingUp, UserCheck } from "lucide-react";
+import {
+  Eye,
+  EyeOff,
+  GitCompare,
+  Layers,
+  LayoutDashboard,
+  LogOut,
+  Sparkles,
+  Target,
+  TrendingUp,
+  UserCheck,
+} from "lucide-react";
 import { authApi, type UserPublic } from "@/lib/api-client";
 
 interface AppShellProps {
@@ -30,8 +41,10 @@ export function AppShell({
   }
 
   const navItems = [
-    { href: "/onboarding", label: "Financial Profile", icon: UserCheck },
-    { href: "/goals", label: "Goal Planner", icon: Target },
+    { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+    { href: "/onboarding", label: "Profile", icon: UserCheck },
+    { href: "/goals", label: "Goals", icon: Target },
+    { href: "/recommendations", label: "My Plan", icon: Sparkles },
     { href: "/mutual-funds", label: "Mutual Funds", icon: Layers },
     { href: "/mutual-funds/compare", label: "Compare", icon: GitCompare },
   ];

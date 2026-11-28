@@ -263,6 +263,24 @@ export const goalsApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  update: (
+    id: string,
+    payload: {
+      name?: string;
+      goal_category?: string;
+      target_amount_today_inr?: string;
+      inflation_rate_pct?: string;
+      target_date?: string;
+      current_saved_inr?: string;
+      monthly_contribution_capacity_inr?: string;
+      priority?: "essential" | "important" | "aspirational";
+      status?: "active" | "achieved" | "paused";
+    },
+  ) =>
+    apiRequest<FinancialGoalItem>(`/api/v1/goals/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
   delete: (id: string) =>
     apiRequest<{ deleted: boolean }>(`/api/v1/goals/${id}`, {
       method: "DELETE",

@@ -177,6 +177,23 @@ async def test_onboarding_goals_and_idor_isolation(test_client: AsyncClient) -> 
     goal_id = goal.json()["data"]["id"]
     assert goal.json()["data"]["horizon_bucket"] == "short"
 
+    # Update the goal (extend target date to 8 years -> horizon reclassifies to long!)
+    target_8y = (date.today() + timedelta(days=365 * 8)).isoformat()
+    updated_goal = await test_client.patch(
+        f"/api/v1/goals/{goal_id}",
+        headers=headers_a,
+        json={
+            "name": "Buy Dream Car",
+            "target_amount_today_inr": "800000",
+            "target_date": target_8y,
+            "monthly_contribution_capacity_inr": "15000",
+        },
+    )
+    assert updated_goal.status_code == 200, updated_goal.text
+    assert updated_goal.json()["data"]["name"] == "Buy Dream Car"
+    assert updated_goal.json()["data"]["target_amount_today_inr"] == "800000.00"
+    assert updated_goal.json()["data"]["horizon_bucket"] == "long"
+
     # Switch to User B and verify IDOR protection (User B cannot access User A's goal!)
     test_client.cookies.clear()
     reg_b = await test_client.post(
@@ -192,6 +209,11 @@ async def test_onboarding_goals_and_idor_isolation(test_client: AsyncClient) -> 
 
     idor_get = await test_client.get(f"/api/v1/goals/{goal_id}")
     assert idor_get.status_code == 404
+
+    idor_patch = await test_client.patch(
+        f"/api/v1/goals/{goal_id}", headers=headers_b, json={"name": "Hacked"}
+    )
+    assert idor_patch.status_code == 404
 
     idor_delete = await test_client.delete(f"/api/v1/goals/{goal_id}", headers=headers_b)
     assert idor_delete.status_code == 404

@@ -14,10 +14,18 @@ Hard FinTech Guardrails:
 """
 
 from dataclasses import dataclass
+from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
 from uuid import UUID
 
-from app.modules.goals.domain import future_value_monthly_sip
+from app.modules.goals.domain import (
+    future_value_lumpsum,
+    future_value_monthly_sip,
+    inflation_adjusted_target,
+    months_between,
+    required_monthly_sip,
+)
 from app.modules.profile.domain import ReadinessSummary
 
 TWO_DP = Decimal("0.01")
@@ -213,6 +221,10 @@ class GoalInput:
     horizon_bucket: str
     priority: str
     monthly_capacity_inr: Decimal
+    target_amount_today_inr: Decimal | None = None
+    inflation_rate_pct: Decimal = Decimal("6.00")
+    target_date: date | None = None
+    current_saved_inr: Decimal = Decimal("0.00")
 
 
 @dataclass(frozen=True)
@@ -235,8 +247,129 @@ class PortfolioPlanDraft:
     monthly_investable_inr: Decimal
     target_asset_allocation: dict[str, Decimal]
     items: list[PlannedLineItem]
-    projections: dict[str, dict[str, str]]
+    projections: dict[str, Any]
     guidance_notes: list[str]
+
+
+def _blended_moderate_rate(slots: list[SlotSpec]) -> Decimal:
+    """Compute realistic moderate expected return (% p.a.) from a goal's exact asset mix."""
+    eq = sum((pct for a, _, pct, _, _ in slots if a == "equity"), Decimal("0")) / Decimal("100")
+    hyb = sum((pct for a, _, pct, _, _ in slots if a == "hybrid"), Decimal("0")) / Decimal("100")
+    debt_gold = sum((pct for a, _, pct, _, _ in slots if a in ("debt", "gold")), Decimal("0")) / Decimal("100")
+    return (eq * Decimal("11.5") + hyb * Decimal("9.5") + debt_gold * Decimal("7.0")).quantize(
+        TWO_DP, rounding=ROUND_HALF_UP
+    )
+
+
+def _consolidate_slots_for_amount(slots: list[SlotSpec], goal_monthly: Decimal) -> list[SlotSpec]:
+    """Avoid impractical ₹300–₹600 crumbs when a goal's monthly SIP is under ₹5,000."""
+    if goal_monthly >= Decimal("5000") or len(slots) <= 2:
+        return slots
+    # Keep top 2 slots by weight and re-normalize to 100.00%
+    top_two = sorted(slots, key=lambda s: s[2], reverse=True)[:2]
+    total_w = sum((s[2] for s in top_two), Decimal("0"))
+    first_pct = ((top_two[0][2] / total_w) * Decimal("100")).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+    second_pct = (Decimal("100.00") - first_pct).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+    return [
+        (top_two[0][0], top_two[0][1], first_pct, top_two[0][3], top_two[0][4]),
+        (top_two[1][0], top_two[1][1], second_pct, top_two[1][3], top_two[1][4]),
+    ]
+
+
+def _evaluate_goal_feasibility(
+    *,
+    goal: GoalInput,
+    allocated_monthly: Decimal,
+    blended_rate_pct: Decimal,
+    ef_monthly_redirectable: Decimal,
+    today: date,
+) -> dict[str, Any] | None:
+    """Compute exact mathematical feasibility: will this plan actually achieve the user's goal?"""
+    if goal.target_amount_today_inr is None or goal.target_date is None:
+        return None
+    months = max(1, months_between(today, goal.target_date))
+    future_target = inflation_adjusted_target(
+        target_today_inr=goal.target_amount_today_inr,
+        inflation_rate_pct=goal.inflation_rate_pct,
+        months=months,
+    )
+    req_sip = required_monthly_sip(
+        future_target_inr=future_target,
+        current_saved_inr=goal.current_saved_inr,
+        annual_return_pct=blended_rate_pct,
+        months=months,
+    )
+    fv_existing = future_value_lumpsum(
+        principal_inr=goal.current_saved_inr,
+        annual_return_pct=blended_rate_pct,
+        months=months,
+    )
+    fv_sip = future_value_monthly_sip(
+        monthly_sip_inr=allocated_monthly,
+        annual_return_pct=blended_rate_pct,
+        months=months,
+    )
+    projected_corpus = (fv_existing + fv_sip).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+    shortfall = max(Decimal("0.00"), (future_target - projected_corpus).quantize(TWO_DP, rounding=ROUND_HALF_UP))
+    extra_sip = max(Decimal("0.00"), (req_sip - allocated_monthly).quantize(TWO_DP, rounding=ROUND_HALF_UP))
+    achievement_pct = (
+        min(Decimal("100.00"), ((projected_corpus / future_target) * Decimal("100")).quantize(TWO_DP, rounding=ROUND_HALF_UP))
+        if future_target > Decimal("0")
+        else Decimal("100.00")
+    )
+
+    if achievement_pct >= Decimal("95.00"):
+        status = "on_track"
+        action = (
+            f"On track! Investing ₹{allocated_monthly:,.0f}/month at ~{blended_rate_pct}% p.a. "
+            f"is projected to reach ₹{projected_corpus:,.0f} by {goal.target_date.strftime('%b %Y')}, "
+            f"achieving your ₹{future_target:,.0f} target."
+        )
+    else:
+        status = "partial_shortfall" if achievement_pct >= Decimal("50.00") else "needs_action"
+        parts = [
+            f"To achieve ₹{future_target:,.0f} (inflation-adjusted) by {goal.target_date.strftime('%b %Y')} "
+            f"({months} months), you need ₹{req_sip:,.0f}/month at ~{blended_rate_pct}% p.a. "
+            f"Currently allocated: ₹{allocated_monthly:,.0f}/month (shortfall: ₹{shortfall:,.0f})."
+        ]
+        if ef_monthly_redirectable > Decimal("0"):
+            net_after_ef = max(Decimal("0.00"), extra_sip - ef_monthly_redirectable)
+            if net_after_ef == Decimal("0"):
+                parts.append(
+                    f"Action: Once your 6-month Emergency Fund is complete, redirecting its "
+                    f"₹{ef_monthly_redirectable:,.0f}/month SIP into this goal will fully close the gap."
+                )
+            else:
+                parts.append(
+                    f"Action: Redirect the ₹{ef_monthly_redirectable:,.0f}/month Emergency Fund SIP "
+                    f"once complete, plus step up monthly savings by ~₹{net_after_ef:,.0f}/month "
+                    "(or extend the target date by 12–18 months) to hit 100%."
+                )
+        else:
+            parts.append(
+                f"Action: Increase monthly SIP by ₹{extra_sip:,.0f}/month (or add a 10% annual SIP step-up / "
+                "extend target timeline) to achieve 100% of this goal."
+            )
+        action = " ".join(parts)
+
+    return {
+        "goal_id": str(goal.id) if goal.id else None,
+        "goal_name": goal.name,
+        "horizon_bucket": goal.horizon_bucket,
+        "target_date": goal.target_date.isoformat(),
+        "months_remaining": months,
+        "target_amount_today_inr": f"{goal.target_amount_today_inr:.2f}",
+        "inflation_adjusted_target_inr": f"{future_target:.2f}",
+        "assumed_return_pct": f"{blended_rate_pct:.2f}",
+        "required_monthly_sip_inr": f"{req_sip:.2f}",
+        "allocated_monthly_sip_inr": f"{allocated_monthly:.2f}",
+        "projected_corpus_inr": f"{projected_corpus:.2f}",
+        "shortfall_inr": f"{shortfall:.2f}",
+        "extra_monthly_sip_needed_inr": f"{extra_sip:.2f}",
+        "achievement_pct": f"{achievement_pct:.2f}",
+        "status": status,
+        "action_plan": action,
+    }
 
 
 def build_personalized_portfolio_plan(
@@ -249,6 +382,7 @@ def build_personalized_portfolio_plan(
     """Deterministically generate a hypothetical goal-aligned portfolio blueprint."""
     guidance: list[str] = list(readiness.guidance)
     surplus = max(Decimal("0.00"), readiness.monthly_surplus_inr)
+    today = date.today()
 
     # Gate 1: Negative or zero surplus -> no market SIP proposed!
     if readiness.readiness_status == "negative_surplus" or surplus <= Decimal("0"):
@@ -285,9 +419,11 @@ def build_personalized_portfolio_plan(
         )
 
     planned_items: list[PlannedLineItem] = []
+    goal_feasibility: list[dict[str, Any]] = []
 
     # Gate 2: High-interest debt (>12%) or low emergency fund (<6m) reserves part of surplus first!
     investable_for_goals = surplus
+    ef_monthly_reserved = Decimal("0.00")
     if readiness.readiness_status == "high_debt_warning":
         debt_paydown = (surplus * Decimal("0.70")).quantize(TWO_DP, rounding=ROUND_HALF_UP)
         investable_for_goals = (surplus - debt_paydown).quantize(TWO_DP, rounding=ROUND_HALF_UP)
@@ -315,16 +451,17 @@ def build_personalized_portfolio_plan(
             monthly_investable=investable_for_goals,
             items=planned_items,
             guidance=guidance,
+            goal_feasibility=goal_feasibility,
         )
 
     if readiness.readiness_status == "needs_emergency_fund":
-        ef_share = Decimal("0.60")
-        ef_monthly = (surplus * ef_share).quantize(TWO_DP, rounding=ROUND_HALF_UP)
-        investable_for_goals = (surplus - ef_monthly).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        ef_share = Decimal("0.50") if goals else Decimal("0.60")
+        ef_monthly_reserved = (surplus * ef_share).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        investable_for_goals = (surplus - ef_monthly_reserved).quantize(TWO_DP, rounding=ROUND_HALF_UP)
         guidance.append(
-            f"Priority Buffer: Allocate ₹{ef_monthly:,.0f}/month (60% of surplus) toward your "
-            "6-month Emergency Fund in a Liquid Fund, and start goal SIPs with the remaining "
-            f"₹{investable_for_goals:,.0f}/month."
+            f"Priority Buffer: Allocate ₹{ef_monthly_reserved:,.0f}/month ({int(ef_share * 100)}% of surplus) "
+            "toward your 6-month Emergency Fund in a Liquid Fund, and invest the remaining "
+            f"₹{investable_for_goals:,.0f}/month directly into your goals."
         )
         rat, risks = CATEGORY_RATIONALE["Liquid Fund"]
         planned_items.append(
@@ -335,16 +472,19 @@ def build_personalized_portfolio_plan(
                 asset_class="debt",
                 sebi_category="Liquid Fund",
                 allocation_pct=(ef_share * Decimal("100")).quantize(TWO_DP),
-                monthly_amount_inr=ef_monthly,
+                monthly_amount_inr=ef_monthly_reserved,
                 rationale=rat,
                 risks=risks,
             )
         )
 
-    # Allocate remaining investable surplus across active goals weighted by priority & capacity
+    # Allocate remaining investable surplus across active goals weighted by priority & required/capacity SIP
     goal_weights: list[tuple[GoalInput, Decimal]] = []
     for g in effective_goals:
-        base_w = g.monthly_capacity_inr if g.monthly_capacity_inr > Decimal("0") else Decimal("1000")
+        base_w = g.monthly_capacity_inr if g.monthly_capacity_inr > Decimal("0") else Decimal("5000")
+        if g.target_amount_today_inr and g.target_date and g.monthly_capacity_inr <= Decimal("0"):
+            months = max(1, months_between(today, g.target_date))
+            base_w = max(Decimal("1000"), g.target_amount_today_inr / Decimal(months))
         weighted = base_w * PRIORITY_WEIGHTS.get(g.priority, Decimal("2"))
         goal_weights.append((g, weighted))
     total_weight = sum((w for _, w in goal_weights), Decimal("0"))
@@ -355,11 +495,33 @@ def build_personalized_portfolio_plan(
         )
         if goal_monthly <= Decimal("0"):
             continue
-        slots = get_horizon_allocation_blueprint(
+        raw_slots = get_horizon_allocation_blueprint(
             horizon_bucket=g.horizon_bucket,
             risk_category=risk_category,
             tax_slab_pct=tax_slab_pct,
         )
+        slots = _consolidate_slots_for_amount(raw_slots, goal_monthly)
+        blended_rate = _blended_moderate_rate(slots)
+
+        feas = _evaluate_goal_feasibility(
+            goal=g,
+            allocated_monthly=goal_monthly,
+            blended_rate_pct=blended_rate,
+            ef_monthly_redirectable=ef_monthly_reserved,
+            today=today,
+        )
+        if feas is not None:
+            goal_feasibility.append(feas)
+            if feas["status"] != "on_track":
+                guidance.append(feas["action_plan"])
+
+        goal_context_note = (
+            f"Aligned to '{g.name}' ({g.horizon_bucket}-term, {feas['months_remaining']} months, "
+            f"target ₹{Decimal(feas['inflation_adjusted_target_inr']):,.0f} by {g.target_date.strftime('%b %Y')})."
+            if feas and g.target_date
+            else f"Aligned to '{g.name}' ({g.horizon_bucket}-term horizon, {risk_category.replace('_', ' ')} risk profile)."
+        )
+
         for asset_class, sebi_cat, slot_pct, rat, risks in slots:
             item_monthly = (goal_monthly * (slot_pct / Decimal("100"))).quantize(
                 TWO_DP, rounding=ROUND_HALF_UP
@@ -375,7 +537,7 @@ def build_personalized_portfolio_plan(
                     sebi_category=sebi_cat,
                     allocation_pct=Decimal("0.00"),  # normalized in _finalize_plan
                     monthly_amount_inr=item_monthly,
-                    rationale=rat,
+                    rationale=[goal_context_note, *rat],
                     risks=risks,
                 )
             )
@@ -386,6 +548,7 @@ def build_personalized_portfolio_plan(
         monthly_investable=surplus,
         items=planned_items,
         guidance=guidance,
+        goal_feasibility=goal_feasibility,
     )
 
 
@@ -396,6 +559,7 @@ def _finalize_plan(
     monthly_investable: Decimal,
     items: list[PlannedLineItem],
     guidance: list[str],
+    goal_feasibility: list[dict[str, Any]] | None = None,
 ) -> PortfolioPlanDraft:
     total_allocated = sum((i.monthly_amount_inr for i in items), Decimal("0"))
     normalized_items: list[PlannedLineItem] = []
@@ -455,7 +619,7 @@ def _finalize_plan(
         ).quantize(TWO_DP),
     }
 
-    projections: dict[str, dict[str, str]] = {}
+    projections: dict[str, Any] = {}
     for label, rate in scenarios_rates.items():
         fv_5y = future_value_monthly_sip(
             monthly_sip_inr=total_allocated, annual_return_pct=rate, months=60
@@ -470,6 +634,8 @@ def _finalize_plan(
             "total_invested_10y_inr": f"{(total_allocated * Decimal('120')):.2f}",
             "projected_value_10y_inr": f"{fv_10y:.2f}",
         }
+    if goal_feasibility:
+        projections["goal_feasibility"] = goal_feasibility
 
     return PortfolioPlanDraft(
         readiness_status=readiness_status,

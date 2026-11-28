@@ -163,8 +163,17 @@ async def test_planner_generate_versioning_and_scheme_shortlisting() -> None:
             data1 = gen1.json()["data"]
             assert data1["is_hypothetical"] is True
             assert data1["version_number"] == 1
+            assert len(data1["goal_feasibility"]) == 1
+            gf = data1["goal_feasibility"][0]
+            assert gf["goal_name"] == "Wealth Creation"
+            assert Decimal(gf["inflation_adjusted_target_inr"]) > Decimal("2500000")
+            assert Decimal(gf["required_monthly_sip_inr"]) > Decimal("0")
+            assert gf["status"] in ("on_track", "partial_shortfall", "needs_action")
+            assert gf["action_plan"]
             flexi = next(i for i in data1["items"] if i["sebi_category"] == "Flexi Cap Fund")
             assert flexi["candidate_scheme_code"] == "122639"
+            assert flexi["candidate_metrics"] is not None
+            assert flexi["candidate_metrics"]["latest_nav"] == "84.1234"
 
             # Second generation increments version and archives v1
             gen2 = await client.post("/api/v1/planner/generate", headers=csrf)

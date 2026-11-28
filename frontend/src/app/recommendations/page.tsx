@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { AlertCircle, RefreshCw, Sparkles } from "lucide-react";
+import { AlertCircle, CheckCircle2, RefreshCw, Sparkles, Target, TrendingUp } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import {
   ApiError,
@@ -72,14 +72,14 @@ export default function RecommendationsPage() {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <div className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-0.5 text-xs font-medium text-amber-900 ring-1 ring-amber-200">
-            Hypothetical Model Proposal · Separate from Actual Holdings
+            Hypothetical Model Proposal · Grounded in Live AMFI &amp; Historical NAV Data
           </div>
           <h1 className="mt-2 text-2xl font-semibold text-slate-900">
             Personalized Investment Blueprint
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Deterministically generated from your Readiness Gate, Risk Profile, and Financial
-            Goals using Direct Growth Indian mutual fund categories.
+            Ranks Direct Growth Indian mutual funds on actual 1Y/3Y/5Y CAGR, Sharpe ratio, and
+            drawdown, and checks whether your monthly SIP will actually achieve each goal.
           </p>
         </div>
 
@@ -95,7 +95,7 @@ export default function RecommendationsPage() {
             <Sparkles className="h-4 w-4" />
           )}
           {generating
-            ? "Building Plan..."
+            ? "Analyzing Real NAV History..."
             : current
               ? "Regenerate Plan (New Version)"
               : "Generate My First Plan"}
@@ -103,9 +103,7 @@ export default function RecommendationsPage() {
       </div>
 
       {error && (
-        <div className="mt-4 rounded-xl bg-rose-50 px-4 py-3 text-sm text-rose-800">
-          {error}
-        </div>
+        <div className="mt-4 rounded-xl bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</div>
       )}
 
       {plans.length > 1 && (
@@ -152,8 +150,14 @@ export default function RecommendationsPage() {
                   </span>
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Readiness: <strong className="uppercase">{current.readiness_status.replaceAll("_", " ")}</strong> ·
-                  Risk Profile: <strong className="capitalize">{current.risk_category_used.replaceAll("_", " ")}</strong>
+                  Readiness:{" "}
+                  <strong className="uppercase">
+                    {current.readiness_status.replaceAll("_", " ")}
+                  </strong>{" "}
+                  · Risk Profile:{" "}
+                  <strong className="capitalize">
+                    {current.risk_category_used.replaceAll("_", " ")}
+                  </strong>
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -177,6 +181,100 @@ export default function RecommendationsPage() {
               ))}
             </ul>
           </div>
+
+          {/* Goal Achievement Tracker */}
+          {current.goal_feasibility && current.goal_feasibility.length > 0 && (
+            <div className="space-y-3">
+              <div className="flex items-center gap-2">
+                <Target className="h-4 w-4 text-emerald-700" />
+                <h2 className="text-base font-semibold text-slate-900">
+                  Goal Achievement Check — Will This Plan Hit Your Target?
+                </h2>
+              </div>
+              <div className="grid gap-4 md:grid-cols-2">
+                {current.goal_feasibility.map((gf, idx) => {
+                  const pct = Math.min(100, Math.max(0, Number(gf.achievement_pct)));
+                  const isOnTrack = gf.status === "on_track";
+                  return (
+                    <div
+                      key={gf.goal_id ?? idx}
+                      className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-sm font-semibold text-slate-900">{gf.goal_name}</div>
+                          <div className="text-xs text-slate-500">
+                            Target date: {gf.target_date} ({gf.months_remaining} months ·{" "}
+                            {gf.horizon_bucket}-term)
+                          </div>
+                        </div>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                            isOnTrack
+                              ? "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200"
+                              : gf.status === "partial_shortfall"
+                                ? "bg-amber-50 text-amber-900 ring-1 ring-amber-200"
+                                : "bg-rose-50 text-rose-800 ring-1 ring-rose-200"
+                          }`}
+                        >
+                          {isOnTrack && <CheckCircle2 className="h-3.5 w-3.5" />}
+                          {gf.achievement_pct}% Funded
+                        </span>
+                      </div>
+
+                      <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                        <div
+                          className={`h-full rounded-full ${
+                            isOnTrack
+                              ? "bg-emerald-600"
+                              : gf.status === "partial_shortfall"
+                                ? "bg-amber-500"
+                                : "bg-rose-500"
+                          }`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+
+                      <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
+                        <div className="rounded-lg bg-slate-50 p-2.5">
+                          <div className="text-slate-500">Inflation-Adjusted Target</div>
+                          <div className="mt-0.5 font-mono font-semibold text-slate-900">
+                            {formatINR(gf.inflation_adjusted_target_inr, {
+                              masked: privacyMasked,
+                            })}
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-slate-50 p-2.5">
+                          <div className="text-slate-500">Projected at Target Date</div>
+                          <div className="mt-0.5 font-mono font-semibold text-emerald-800">
+                            {formatINR(gf.projected_corpus_inr, { masked: privacyMasked })}
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-slate-50 p-2.5">
+                          <div className="text-slate-500">Allocated Monthly SIP</div>
+                          <div className="mt-0.5 font-mono font-semibold text-slate-900">
+                            {formatINR(gf.allocated_monthly_sip_inr, { masked: privacyMasked })}/mo
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-slate-50 p-2.5">
+                          <div className="text-slate-500">
+                            Required SIP (~{gf.assumed_return_pct}% p.a.)
+                          </div>
+                          <div className="mt-0.5 font-mono font-semibold text-slate-900">
+                            {formatINR(gf.required_monthly_sip_inr, { masked: privacyMasked })}/mo
+                          </div>
+                        </div>
+                      </div>
+
+                      <p className="mt-3 rounded-xl bg-amber-50/70 p-3 text-xs leading-relaxed text-amber-950">
+                        {gf.action_plan}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Scenario Projections */}
           {Object.keys(current.projections).length > 0 && (
@@ -224,89 +322,142 @@ export default function RecommendationsPage() {
           {/* Goal-Wise Allocation Line Items */}
           <div className="space-y-4">
             <h2 className="text-base font-semibold text-slate-900">
-              Goal-Wise Allocation &amp; Shortlisted Direct Growth Candidates ({current.items.length})
+              Data-Backed Direct Growth Fund Shortlist ({current.items.length})
             </h2>
 
-            {current.items.map((item) => (
-              <div
-                key={item.id}
-                className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-800">
-                        {item.goal_name}
-                      </span>
-                      <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium capitalize text-emerald-800">
-                        {item.asset_class} · {item.sebi_category}
-                      </span>
-                      <span className="text-xs capitalize text-slate-500">
-                        ({item.horizon_bucket}-term)
-                      </span>
-                    </div>
-
-                    <div className="mt-2">
-                      {item.candidate_scheme_code ? (
-                        <Link
-                          href={`/mutual-funds/${item.candidate_scheme_code}`}
-                          className="text-base font-semibold text-emerald-800 hover:underline"
-                        >
-                          {item.candidate_scheme_name} ({item.candidate_scheme_code}) →
-                        </Link>
-                      ) : (
-                        <span className="text-sm font-medium text-slate-700">
-                          Category: {item.sebi_category} (Sync AMFI catalog to shortlist a live fund)
+            {current.items.map((item) => {
+              const m = item.candidate_metrics;
+              return (
+                <div
+                  key={item.id}
+                  className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-800">
+                          {item.goal_name}
                         </span>
-                      )}
+                        <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium capitalize text-emerald-800">
+                          {item.asset_class} · {item.sebi_category}
+                        </span>
+                        <span className="text-xs capitalize text-slate-500">
+                          ({item.horizon_bucket}-term)
+                        </span>
+                      </div>
+
+                      <div className="mt-2">
+                        {item.candidate_scheme_code ? (
+                          <Link
+                            href={`/mutual-funds/${item.candidate_scheme_code}`}
+                            className="text-base font-semibold text-emerald-800 hover:underline"
+                          >
+                            {item.candidate_scheme_name} ({item.candidate_scheme_code}) →
+                          </Link>
+                        ) : (
+                          <span className="text-sm font-medium text-slate-700">
+                            Category: {item.sebi_category} (Sync AMFI catalog to shortlist a live
+                            fund)
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="text-right">
+                      <div className="font-mono text-lg font-semibold text-slate-900">
+                        {formatINR(item.monthly_amount_inr, { masked: privacyMasked })} / mo
+                      </div>
+                      <div className="text-xs text-slate-500">{item.allocation_pct}% of plan</div>
                     </div>
                   </div>
 
-                  <div className="text-right">
-                    <div className="font-mono text-lg font-semibold text-slate-900">
-                      {formatINR(item.monthly_amount_inr, { masked: privacyMasked })} / mo
+                  {/* Real Historical Data Strip */}
+                  {m && (
+                    <div className="mt-3 grid grid-cols-2 gap-2 rounded-xl border border-emerald-100 bg-emerald-50/40 p-3 text-xs sm:grid-cols-6">
+                      <div>
+                        <div className="text-[11px] text-slate-500">Latest NAV</div>
+                        <div className="font-mono font-semibold text-slate-900">
+                          {m.latest_nav ? `₹${Number(m.latest_nav).toFixed(2)}` : "N/A"}
+                        </div>
+                        <div className="text-[10px] text-slate-400">{m.latest_nav_date ?? ""}</div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-500">1Y CAGR</div>
+                        <div className="font-mono font-semibold text-emerald-800">
+                          {m.cagr_1y ? `${m.cagr_1y}%` : "N/A"}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-500">3Y CAGR</div>
+                        <div className="font-mono font-semibold text-emerald-800">
+                          {m.cagr_3y ? `${m.cagr_3y}%` : "N/A"}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-500">5Y CAGR</div>
+                        <div className="font-mono font-semibold text-emerald-800">
+                          {m.cagr_5y ? `${m.cagr_5y}%` : "N/A"}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-500">3Y Sharpe</div>
+                        <div className="font-mono font-semibold text-slate-900">
+                          {m.sharpe_3y ?? "N/A"}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-500">5Y Max Drawdown</div>
+                        <div className="font-mono font-semibold text-rose-700">
+                          {m.max_drawdown_5y ? `${m.max_drawdown_5y}%` : "N/A"}
+                        </div>
+                      </div>
                     </div>
-                    <div className="text-xs text-slate-500">{item.allocation_pct}% of plan</div>
-                  </div>
-                </div>
+                  )}
 
-                <div className="mt-4 grid gap-4 md:grid-cols-2">
-                  <div className="rounded-xl bg-slate-50 p-3.5 text-xs">
-                    <div className="font-semibold text-slate-800">Why Considered</div>
-                    <ul className="mt-1.5 list-disc space-y-1 pl-4 text-slate-600">
-                      {item.rationale.map((r, i) => (
-                        <li key={i}>{r}</li>
-                      ))}
-                    </ul>
+                  <div className="mt-4 grid gap-4 md:grid-cols-2">
+                    <div className="rounded-xl bg-slate-50 p-3.5 text-xs">
+                      <div className="flex items-center gap-1.5 font-semibold text-slate-800">
+                        <TrendingUp className="h-3.5 w-3.5 text-emerald-700" />
+                        Why This Fund &amp; Allocation
+                      </div>
+                      <ul className="mt-1.5 list-disc space-y-1 pl-4 text-slate-600">
+                        {item.rationale.map((r, i) => (
+                          <li key={i}>{r}</li>
+                        ))}
+                      </ul>
+                    </div>
+                    <div className="rounded-xl bg-amber-50/70 p-3.5 text-xs">
+                      <div className="font-semibold text-amber-900">Key Risks to Understand</div>
+                      <ul className="mt-1.5 list-disc space-y-1 pl-4 text-amber-900/90">
+                        {item.risks.map((r, i) => (
+                          <li key={i}>{r}</li>
+                        ))}
+                      </ul>
+                    </div>
                   </div>
-                  <div className="rounded-xl bg-amber-50/70 p-3.5 text-xs">
-                    <div className="font-semibold text-amber-900">Key Risks to Understand</div>
-                    <ul className="mt-1.5 list-disc space-y-1 pl-4 text-amber-900/90">
-                      {item.risks.map((r, i) => (
-                        <li key={i}>{r}</li>
-                      ))}
-                    </ul>
-                  </div>
-                </div>
 
-                {item.alternatives.length > 0 && (
-                  <div className="mt-3 text-xs text-slate-600">
-                    <span className="font-medium text-slate-700">Alternatives to research: </span>
-                    {item.alternatives.map((alt, idx) => (
-                      <span key={alt.scheme_code}>
-                        {idx > 0 ? " · " : ""}
-                        <Link
-                          href={`/mutual-funds/${alt.scheme_code}`}
-                          className="text-emerald-700 hover:underline"
-                        >
-                          {alt.scheme_name}
-                        </Link>
+                  {item.alternatives.length > 0 && (
+                    <div className="mt-3 text-xs text-slate-600">
+                      <span className="font-medium text-slate-700">
+                        Runner-up Direct Growth peers:{" "}
                       </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))}
+                      {item.alternatives.map((alt, idx) => (
+                        <span key={alt.scheme_code}>
+                          {idx > 0 ? " · " : ""}
+                          <Link
+                            href={`/mutual-funds/${alt.scheme_code}`}
+                            className="text-emerald-700 hover:underline"
+                          >
+                            {alt.scheme_name}
+                            {alt.cagr_3y ? ` (3Y: ${alt.cagr_3y}%)` : ""}
+                          </Link>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
 
           <p className="text-xs text-slate-500">{current.disclaimer}</p>

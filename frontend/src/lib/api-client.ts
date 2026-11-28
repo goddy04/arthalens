@@ -418,6 +418,37 @@ export const mfApi = {
     }),
 };
 
+export interface CandidateFundMetrics {
+  amc_name: string | null;
+  latest_nav: string | null;
+  latest_nav_date: string | null;
+  cagr_1y: string | null;
+  cagr_3y: string | null;
+  cagr_5y: string | null;
+  sharpe_3y: string | null;
+  std_dev_3y: string | null;
+  max_drawdown_5y: string | null;
+}
+
+export interface GoalFeasibilityItem {
+  goal_id: string | null;
+  goal_name: string;
+  horizon_bucket: "short" | "medium" | "long";
+  target_date: string;
+  months_remaining: number;
+  target_amount_today_inr: string;
+  inflation_adjusted_target_inr: string;
+  assumed_return_pct: string;
+  required_monthly_sip_inr: string;
+  allocated_monthly_sip_inr: string;
+  projected_corpus_inr: string;
+  shortfall_inr: string;
+  extra_monthly_sip_needed_inr: string;
+  achievement_pct: string;
+  status: "on_track" | "partial_shortfall" | "needs_action";
+  action_plan: string;
+}
+
 export interface RecommendationLineItem {
   id: string;
   goal_id: string | null;
@@ -427,6 +458,7 @@ export interface RecommendationLineItem {
   sebi_category: string;
   candidate_scheme_code: string | null;
   candidate_scheme_name: string | null;
+  candidate_metrics?: CandidateFundMetrics | null;
   allocation_pct: string;
   monthly_amount_inr: string;
   rationale: string[];
@@ -436,6 +468,8 @@ export interface RecommendationLineItem {
     scheme_name: string;
     amc_name: string;
     latest_nav: string;
+    cagr_3y?: string | null;
+    cagr_5y?: string | null;
   }[];
 }
 
@@ -458,6 +492,7 @@ export interface PortfolioRecommendationBundle {
       projected_value_10y_inr: string;
     }
   >;
+  goal_feasibility?: GoalFeasibilityItem[];
   guidance_notes: string[];
   items: RecommendationLineItem[];
   created_at: string;

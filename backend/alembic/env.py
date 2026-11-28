@@ -15,6 +15,11 @@ from alembic import context
 from app.core.config import get_settings
 from app.core.database import Base
 
+# Import all SQLAlchemy models so Alembic discovers every table automatically.
+from app.modules.auth import models as _auth_models  # noqa: F401
+from app.modules.goals import models as _goals_models  # noqa: F401
+from app.modules.profile import models as _profile_models  # noqa: F401
+
 config = context.config
 
 if config.config_file_name is not None:

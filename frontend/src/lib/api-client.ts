@@ -1,6 +1,13 @@
 export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
 
+export interface ApiEnvelope<T> {
+  data: T;
+  meta: {
+    timestamp: string;
+  };
+}
+
 export interface DetailedHealthResponse {
   data: {
     status: "ok" | "degraded";
@@ -15,6 +22,172 @@ export interface DetailedHealthResponse {
   };
 }
 
+export interface UserPublic {
+  id: string;
+  email: string;
+  full_name: string;
+  role: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface ReadinessData {
+  monthly_surplus_inr: string;
+  total_monthly_emi_inr: string;
+  savings_rate_pct: string | null;
+  emergency_fund_months: string | null;
+  debt_to_income_pct: string | null;
+  has_high_interest_debt: boolean;
+  readiness_status:
+    | "ready"
+    | "needs_emergency_fund"
+    | "high_debt_warning"
+    | "negative_surplus";
+  guidance: string[];
+}
+
+export interface ProfileBundle {
+  profile: {
+    date_of_birth: string | null;
+    dependants_count: number;
+    monthly_income_inr: string;
+    monthly_expenses_inr: string;
+    current_savings_inr: string;
+    emergency_fund_inr: string;
+    expected_income_growth_pct: string;
+    tax_slab_pct: string;
+    investment_experience: "beginner" | "intermediate" | "advanced";
+    privacy_ai_mode:
+      | "anonymized_cloud"
+      | "ratio_only_cloud"
+      | "local_only"
+      | "disabled";
+  };
+  readiness: ReadinessData;
+  risk_assessment: {
+    id: string;
+    capacity_score: number;
+    attitude_score: number;
+    final_risk_score: number;
+    risk_category: string;
+    assessed_at: string;
+    explanation?: string;
+  } | null;
+}
+
+export interface LiabilityItem {
+  id: string;
+  liability_type: string;
+  lender_name: string | null;
+  outstanding_principal_inr: string;
+  interest_rate_pct: string;
+  monthly_emi_inr: string;
+  remaining_months: number | null;
+  updated_at: string;
+}
+
+export interface RiskQuestion {
+  id: string;
+  dimension: "capacity" | "attitude";
+  prompt: string;
+  options: { value: number; label: string }[];
+}
+
+export interface GoalScenario {
+  label: "conservative" | "moderate" | "aggressive";
+  assumed_annual_return_pct: string;
+  required_monthly_sip_inr: string;
+  projected_corpus_at_capacity_inr: string;
+  funding_gap_inr: string;
+}
+
+export interface FinancialGoalItem {
+  id: string;
+  name: string;
+  goal_category: string;
+  target_amount_today_inr: string;
+  inflation_rate_pct: string;
+  target_date: string;
+  horizon_bucket: "short" | "medium" | "long";
+  horizon_overridden: boolean;
+  horizon_guidance: string;
+  months_remaining: number;
+  current_saved_inr: string;
+  monthly_contribution_capacity_inr: string;
+  priority: "essential" | "important" | "aspirational";
+  status: string;
+  inflation_adjusted_target_inr: string;
+  scenarios: GoalScenario[];
+  disclaimer: string;
+}
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+
+  constructor(status: number, message: string, code = "API_ERROR") {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function getCookie(name: string): string | null {
+  if (typeof document === "undefined") return null;
+  const match = document.cookie
+    .split("; ")
+    .find((row) => row.startsWith(`${name}=`));
+  return match ? decodeURIComponent(match.split("=")[1]) : null;
+}
+
+async function apiRequest<T>(
+  path: string,
+  options: RequestInit = {},
+  retryOnAuth = true,
+): Promise<T> {
+  const method = (options.method ?? "GET").toUpperCase();
+  const headers = new Headers(options.headers);
+  if (options.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+    const csrf = getCookie("csrf_token");
+    if (csrf) {
+      headers.set("X-CSRF-Token", csrf);
+    }
+  }
+
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    ...options,
+    method,
+    headers,
+    credentials: "include",
+    cache: "no-store",
+  });
+
+  if (response.status === 401 && retryOnAuth && !path.startsWith("/api/v1/auth/")) {
+    const refreshRes = await fetch(`${API_BASE_URL}/api/v1/auth/refresh`, {
+      method: "POST",
+      credentials: "include",
+    });
+    if (refreshRes.ok) {
+      return apiRequest<T>(path, options, false);
+    }
+  }
+
+  const body = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail = body?.detail;
+    const message =
+      typeof detail === "string"
+        ? detail
+        : detail?.message ?? body?.error?.message ?? "Request failed.";
+    const code = detail?.code ?? body?.error?.code ?? "API_ERROR";
+    throw new ApiError(response.status, message, code);
+  }
+  return (body as ApiEnvelope<T>).data;
+}
+
 export async function fetchDetailedHealth(): Promise<DetailedHealthResponse> {
   const response = await fetch(`${API_BASE_URL}/api/v1/health/detailed`, {
     method: "GET",
@@ -23,3 +196,75 @@ export async function fetchDetailedHealth(): Promise<DetailedHealthResponse> {
   });
   return (await response.json()) as DetailedHealthResponse;
 }
+
+export const authApi = {
+  register: (payload: { email: string; password: string; full_name: string }) =>
+    apiRequest<UserPublic>("/api/v1/auth/register", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  login: (payload: { email: string; password: string }) =>
+    apiRequest<UserPublic>("/api/v1/auth/login", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  logout: () => apiRequest<{ logged_out: boolean }>("/api/v1/auth/logout", { method: "POST" }),
+  me: () => apiRequest<UserPublic>("/api/v1/auth/me"),
+};
+
+export const profileApi = {
+  get: () => apiRequest<ProfileBundle>("/api/v1/profile"),
+  update: (payload: ProfileBundle["profile"]) =>
+    apiRequest<ProfileBundle>("/api/v1/profile", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  listLiabilities: () => apiRequest<LiabilityItem[]>("/api/v1/profile/liabilities"),
+  addLiability: (payload: {
+    liability_type: string;
+    lender_name?: string;
+    outstanding_principal_inr: string;
+    interest_rate_pct: string;
+    monthly_emi_inr: string;
+  }) =>
+    apiRequest<LiabilityItem>("/api/v1/profile/liabilities", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteLiability: (id: string) =>
+    apiRequest<{ deleted: boolean }>(`/api/v1/profile/liabilities/${id}`, {
+      method: "DELETE",
+    }),
+  getRiskQuestionnaire: () =>
+    apiRequest<RiskQuestion[]>("/api/v1/profile/risk-questionnaire"),
+  submitRiskAssessment: (answers: Record<string, number>) =>
+    apiRequest<NonNullable<ProfileBundle["risk_assessment"]>>(
+      "/api/v1/profile/risk-assessment",
+      {
+        method: "POST",
+        body: JSON.stringify({ answers }),
+      },
+    ),
+};
+
+export const goalsApi = {
+  list: () => apiRequest<FinancialGoalItem[]>("/api/v1/goals"),
+  create: (payload: {
+    name: string;
+    goal_category: string;
+    target_amount_today_inr: string;
+    inflation_rate_pct: string;
+    target_date: string;
+    current_saved_inr: string;
+    monthly_contribution_capacity_inr: string;
+    priority: "essential" | "important" | "aspirational";
+  }) =>
+    apiRequest<FinancialGoalItem>("/api/v1/goals", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  delete: (id: string) =>
+    apiRequest<{ deleted: boolean }>(`/api/v1/goals/${id}`, {
+      method: "DELETE",
+    }),
+};

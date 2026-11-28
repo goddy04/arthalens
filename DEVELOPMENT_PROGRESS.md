@@ -1,7 +1,7 @@
 # Development Progress Tracker
 
 **Project:** ArthaLens — AI-Powered Personal Wealth Management Platform (India)  
-**Current Phase:** Phase 0 Complete — Ready for Phase 1 (Auth, Financial Onboarding & Goal Planner)  
+**Current Phase:** Phase 1 Complete — Ready for Phase 2 (Mutual Fund Data Engine, Explorer & Comparison)  
 **Last Updated:** 2026-11-28
 
 ---
@@ -14,7 +14,7 @@
 - [x] **Architecture Documentation Suite:** All 11 required design documents written in `docs/`
 - [x] **Architecture Approval Gate:** Approved by user on 2026-11-28
 - [x] **Phase 0:** Environment setup, PostgreSQL 17, FastAPI + Alembic, Next.js 15 skeleton, GitHub repo (`goddy04/arthalens`), all tests passing
-- [ ] **Phase 1:** Secure Auth, Financial Onboarding & Goal Planner
+- [x] **Phase 1:** Secure Auth (Argon2id + HttpOnly JWT + Rotating Refresh + CSRF + Audit), Financial Onboarding & Readiness Gate, Risk Tolerance Engine, Goal Planner & SIP Simulator (11 backend tests + frontend build green)
 - [ ] **Phase 2:** Mutual Fund Data Engine, Explorer & Comparison
 - [ ] **Phase 3:** Personalized Portfolio Builder (Readiness Gate + Hypothetical Plans)
 - [ ] **Phase 4:** Actual Portfolio Tracker, Manual Ledger, FIFO Lots & XIRR
@@ -48,8 +48,8 @@
 
 ## Next Steps
 
-1. Start **Phase 1: Secure Auth, Financial Onboarding & Goal Planner**:
-   - Create Alembic migration #1 for `users`, `user_sessions`, `audit_logs`, `user_profiles`, `income_expense_items`, `liabilities`, `risk_assessments`, `investment_preferences`, and `financial_goals`.
-   - Implement Argon2id authentication, HttpOnly JWT + rotating refresh tokens, CSRF protection, and RBAC.
-   - Build the deterministic **Financial Readiness**, **Risk Tolerance**, and **Goal Horizon & SIP Simulator** engines with full unit + integration tests.
-   - Build the Login/Register, Financial Onboarding Wizard, and Financial Goal Planner screens in Next.js.
+1. Start **Phase 2: Mutual Fund Data Engine, Explorer & Comparison**:
+   - Create Alembic migration #2 for `data_sources`, `ingestion_runs`, `mutual_fund_schemes`, `mf_nav_history`, `mf_metrics_cache`, `mf_portfolio_holdings`, `benchmark_indices`, `benchmark_history`, and `tax_rules_config`.
+   - Implement official **AMFI `NAVAll.txt`** daily sync + lazy-cached **MFapi.in** historical NAV backfill + Nifty TRI benchmark loader + pluggable AMC monthly portfolio Excel parser.
+   - Build deterministic Mutual Fund Analytics (1Y/3Y/5Y/10Y CAGR, rolling returns, std dev, Sharpe, Sortino, max drawdown, pairwise portfolio overlap).
+   - Build Mutual Fund Explorer, Fund Detail (with TradingView NAV chart & Freshness Badge), and 2–4 Fund Comparison screens.

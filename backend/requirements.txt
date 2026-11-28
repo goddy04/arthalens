@@ -1,9 +1,12 @@
 # Runtime dependencies for the ArthaLens backend.
 # Install with:  pip install -r requirements-dev.txt   (includes these + test tools)
 
-fastapi>=0.115,<1.0            # Web framework that defines our API endpoints
-uvicorn[standard]>=0.32,<1.0   # Server program that runs the FastAPI app
-pydantic-settings>=2.6,<3.0    # Reads configuration safely from the .env file
+fastapi>=0.115,<1.0               # Web framework that defines our API endpoints
+uvicorn[standard]>=0.32,<1.0      # Server program that runs the FastAPI app
+pydantic-settings>=2.6,<3.0       # Reads configuration safely from the .env file
 sqlalchemy[asyncio]>=2.0.36,<2.1  # Talks to PostgreSQL using safe, parameterized queries
-asyncpg>=0.30,<1.0             # Fast PostgreSQL driver used by SQLAlchemy
-alembic>=1.14,<2.0             # Versioned database migrations (table changes over time)
+asyncpg>=0.30,<1.0                # Fast PostgreSQL driver used by SQLAlchemy
+alembic>=1.14,<2.0                # Versioned database migrations (table changes over time)
+pwdlib[argon2]>=0.2.1,<1.0        # OWASP-recommended Argon2id password hashing
+pyjwt>=2.10,<3.0                  # Signed JWT access tokens
+email-validator>=2.2,<3.0         # Strict email format validation for Pydantic EmailStr

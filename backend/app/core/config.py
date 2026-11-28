@@ -1,18 +1,19 @@
 """Application configuration.
 
 All settings are read from environment variables or the `backend/.env` file.
-Secrets (like the database password) live ONLY in `.env`, never in code.
+Secrets (like the database password and JWT signing key) live ONLY in `.env`, never in code.
 """
 
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
+_DEV_JWT_FALLBACK = "dev-only-arthalens-jwt-secret-change-in-env-32bytes"
 
 
 class Settings(BaseSettings):
@@ -33,19 +34,33 @@ class Settings(BaseSettings):
     db_user: str = "arthalens_app"
     db_password: SecretStr = SecretStr("")
 
+    # Authentication & session settings
+    jwt_secret_key: SecretStr = SecretStr(_DEV_JWT_FALLBACK)
+    jwt_algorithm: str = "HS256"
+    access_token_expire_minutes: int = 15
+    refresh_token_expire_days: int = 7
+
     # Comma-separated list of frontend URLs allowed to call this API.
     cors_origins: str = "http://localhost:3000"
+
+    @model_validator(mode="after")
+    def _validate_production_secrets(self) -> "Settings":
+        if self.environment == "production":
+            secret = self.jwt_secret_key.get_secret_value()
+            if len(secret) < 32 or secret == _DEV_JWT_FALLBACK:
+                raise ValueError("JWT_SECRET_KEY must be a strong 32+ character secret in production.")
+        return self
+
+    @property
+    def cookie_secure(self) -> bool:
+        return self.environment == "production"
 
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
     def database_url(self, *, test: bool = False) -> URL:
-        """Build the async PostgreSQL URL.
-
-        Using URL.create means special characters in the password are handled safely
-        (no manual URL-encoding needed).
-        """
+        """Build the async PostgreSQL URL."""
         return URL.create(
             drivername="postgresql+asyncpg",
             username=self.db_user,

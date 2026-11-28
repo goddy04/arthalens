@@ -352,6 +352,7 @@ async def test_goal_linked_transactions_paying_now_and_other_investments_sync() 
             assert t_car.status_code == 201
 
             # 5. Unlinked transaction (goal_id=None): ₹9,000 -> must NOT count toward ANY goal
+            # Total holding in 122639 is now ₹14,000; valued at +8% = ₹15,120 -> Marriage's 5/14 share = ₹5,400
             t_unlinked = await client.post(
                 f"/api/v1/portfolios/{pid}/transactions",
                 headers=csrf,
@@ -361,6 +362,7 @@ async def test_goal_linked_transactions_paying_now_and_other_investments_sync() 
                     "txn_type": "buy",
                     "txn_date": "2026-01-20",
                     "gross_amount_inr": "9000",
+                    "manual_current_value_inr": "15120",
                 },
             )
             assert t_unlinked.status_code == 201
@@ -372,8 +374,12 @@ async def test_goal_linked_transactions_paying_now_and_other_investments_sync() 
             )
             car_gf = next(g for g in live["goal_feasibility"] if g["goal_id"] == car_goal["id"])
 
-            assert marriage_gf["paying_now_monthly_inr"] == "7000.00"
-            assert car_gf["paying_now_monthly_inr"] == "4000.00"
+            assert marriage_gf["total_invested_inr"] == "7000.00"
+            assert marriage_gf["current_corpus_inr"] == "7600.00"
+            assert marriage_gf["monthly_contribution_inr"] == "0.00"
+            assert car_gf["total_invested_inr"] == "4000.00"
+            assert car_gf["valuation_status"] == "unavailable"
+            assert car_gf["current_corpus_inr"] == "0.00"
 
             # Suggested item 122639 matches ONLY the ₹5,000 linked to Marriage (not the ₹9,000 unlinked!)
             marriage_flexi = next(
@@ -396,14 +402,15 @@ async def test_goal_linked_transactions_paying_now_and_other_investments_sync() 
             assert other["current_value_inr"] == "2200.00"
             assert other["transaction_count"] == 2
 
-            # Verify /api/v1/goals also reflects live Paying Right Now
+            # Verify /api/v1/goals also reflects live Current Corpus & Total Invested
             goals_list = (await client.get("/api/v1/goals")).json()["data"]
             g_mar = next(g for g in goals_list if g["id"] == marriage_goal["id"])
             g_car = next(g for g in goals_list if g["id"] == car_goal["id"])
-            assert g_mar["paying_right_now_inr"] == "7000.00"
-            assert g_car["paying_right_now_inr"] == "4000.00"
+            assert g_mar["total_invested_inr"] == "7000.00"
+            assert g_mar["current_corpus_inr"] == "7600.00"
+            assert g_car["total_invested_inr"] == "4000.00"
 
-            # Edit t2 from ₹1,200 -> ₹2,200 -> live total updates immediately to ₹8,000!
+            # Edit t2 from ₹1,200 -> ₹2,200 -> live invested updates immediately to ₹8,000!
             edit_res = await client.patch(
                 f"/api/v1/portfolios/{pid}/transactions/{t2_id}",
                 headers=csrf,
@@ -414,10 +421,10 @@ async def test_goal_linked_transactions_paying_now_and_other_investments_sync() 
             marriage_gf2 = next(
                 g for g in live2["goal_feasibility"] if g["goal_id"] == marriage_goal["id"]
             )
-            assert marriage_gf2["paying_now_monthly_inr"] == "8000.00"
+            assert marriage_gf2["total_invested_inr"] == "8000.00"
             assert marriage_gf2["other_investments"][0]["invested_amount_inr"] == "3000.00"
 
-            # Delete t3 (₹800) -> live total drops to ₹7,200 and txn_count drops to 1!
+            # Delete t3 (₹800) -> live invested drops to ₹7,200 and txn_count drops to 1!
             del_res = await client.delete(
                 f"/api/v1/portfolios/{pid}/transactions/{t3_id}", headers=csrf
             )
@@ -426,10 +433,10 @@ async def test_goal_linked_transactions_paying_now_and_other_investments_sync() 
             marriage_gf3 = next(
                 g for g in live3["goal_feasibility"] if g["goal_id"] == marriage_goal["id"]
             )
-            assert marriage_gf3["paying_now_monthly_inr"] == "7200.00"
+            assert marriage_gf3["total_invested_inr"] == "7200.00"
             assert marriage_gf3["other_investments"][0]["transaction_count"] == 1
 
-            # Unlink t2 from goal (clear_goal=True) -> Other Investments clears, total drops to ₹5,000!
+            # Unlink t2 from goal (clear_goal=True) -> Other Investments clears, invested drops to ₹5,000!
             unlink_res = await client.patch(
                 f"/api/v1/portfolios/{pid}/transactions/{t2_id}",
                 headers=csrf,
@@ -440,7 +447,7 @@ async def test_goal_linked_transactions_paying_now_and_other_investments_sync() 
             marriage_gf4 = next(
                 g for g in live4["goal_feasibility"] if g["goal_id"] == marriage_goal["id"]
             )
-            assert marriage_gf4["paying_now_monthly_inr"] == "5000.00"
+            assert marriage_gf4["total_invested_inr"] == "5000.00"
             assert marriage_gf4["other_investments"] == []
     finally:
         app.dependency_overrides.clear()

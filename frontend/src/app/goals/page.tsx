@@ -44,6 +44,7 @@ export default function GoalsPage() {
   const [editTargetDate, setEditTargetDate] = useState("");
   const [editCurrentSaved, setEditCurrentSaved] = useState("");
   const [editMonthlyCapacity, setEditMonthlyCapacity] = useState("");
+  const [editExpectedReturn, setEditExpectedReturn] = useState("");
   const [editPriority, setEditPriority] = useState<"essential" | "important" | "aspirational">(
     "important",
   );
@@ -97,6 +98,7 @@ export default function GoalsPage() {
     setEditTargetDate(goal.target_date);
     setEditCurrentSaved(goal.current_saved_inr);
     setEditMonthlyCapacity(goal.monthly_contribution_capacity_inr);
+    setEditExpectedReturn(goal.expected_return_pct ?? "");
     setEditPriority(goal.priority);
     setEditStatus(
       goal.status === "achieved" || goal.status === "paused" ? goal.status : "active",
@@ -119,6 +121,8 @@ export default function GoalsPage() {
         target_date: editTargetDate,
         current_saved_inr: editCurrentSaved || "0",
         monthly_contribution_capacity_inr: editMonthlyCapacity || "0",
+        expected_return_pct: editExpectedReturn.trim() ? editExpectedReturn.trim() : undefined,
+        clear_expected_return: !editExpectedReturn.trim(),
         priority: editPriority,
         status: editStatus,
       });
@@ -451,6 +455,21 @@ export default function GoalsPage() {
                       />
                     </div>
                     <div>
+                      <label className="block text-xs font-medium text-slate-700">
+                        Expected Return (% p.a., optional)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="30"
+                        step="0.5"
+                        value={editExpectedReturn}
+                        onChange={(e) => setEditExpectedReturn(e.target.value)}
+                        placeholder="Auto (horizon default)"
+                        className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
                       <label className="block text-xs font-medium text-slate-700">Status</label>
                       <select
                         value={editStatus}
@@ -535,47 +554,102 @@ export default function GoalsPage() {
                   </div>
                 </div>
 
-                <div className="mt-4 grid gap-3 sm:grid-cols-4">
-                  <div className="rounded-xl bg-slate-50 p-3">
-                    <div className="text-xs text-slate-500">Target Today</div>
-                    <div className="mt-0.5 text-sm font-semibold text-slate-900">
-                      {formatINR(goal.target_amount_today_inr, { masked: privacyMasked })}
-                    </div>
+                {/* Corpus-Based Progress Bar */}
+                <div className="mt-4">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-700">
+                      Goal Progress (Current Corpus / Inflation-Adjusted Target)
+                    </span>
+                    <span className="font-mono font-semibold text-emerald-800">
+                      {goal.goal_progress_pct ?? "0.00"}%
+                    </span>
                   </div>
-                  <div className="rounded-xl bg-slate-50 p-3">
-                    <div className="text-xs text-slate-500">
-                      Inflation-Adjusted ({goal.inflation_rate_pct}%)
-                    </div>
-                    <div className="mt-0.5 text-sm font-semibold text-slate-900">
-                      {formatINR(goal.inflation_adjusted_target_inr, { masked: privacyMasked })}
-                    </div>
+                  <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                    <div
+                      className={`h-full rounded-full ${
+                        goal.is_goal_achieved ? "bg-emerald-600" : "bg-sky-600"
+                      }`}
+                      style={{
+                        width: `${Math.min(100, Math.max(0, Number(goal.goal_progress_pct ?? 0)))}%`,
+                      }}
+                    />
                   </div>
+                </div>
+
+                {goal.valuation_warning && (
+                  <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                    <strong>Market Data Notice:</strong> {goal.valuation_warning}
+                  </div>
+                )}
+
+                <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
                   <div className="rounded-xl bg-emerald-50/70 p-3 ring-1 ring-emerald-200/70">
-                    <div className="text-xs font-medium text-emerald-900">
-                      Paying Right Now (Actual)
-                    </div>
-                    <div className="mt-0.5 text-sm font-semibold text-emerald-800">
-                      {formatINR(goal.paying_right_now_inr ?? "0.00", {
-                        masked: privacyMasked,
-                      })}
+                    <div className="text-[11px] font-medium text-emerald-900">Current Corpus</div>
+                    <div className="mt-0.5 font-mono text-sm font-semibold text-emerald-800">
+                      {formatINR(goal.current_corpus_inr ?? "0.00", { masked: privacyMasked })}
                     </div>
                     <div className="text-[10px] text-emerald-700/80">
-                      {goal.linked_investments_count
-                        ? `From ${goal.linked_investments_count} linked investment${goal.linked_investments_count > 1 ? "s" : ""}`
-                        : "Link transactions in Portfolio"}
+                      Invested: {formatINR(goal.total_invested_inr ?? "0.00", { masked: privacyMasked })}
                     </div>
                   </div>
                   <div className="rounded-xl bg-slate-50 p-3">
-                    <div className="text-xs text-slate-500">Already Saved / Planned</div>
-                    <div className="mt-0.5 text-sm font-semibold text-slate-900">
-                      {formatINR(goal.current_saved_inr, { masked: privacyMasked })}
+                    <div className="text-[11px] text-slate-500">Monthly Contribution</div>
+                    <div className="mt-0.5 font-mono text-sm font-semibold text-slate-900">
+                      {formatINR(goal.monthly_contribution_inr ?? "0.00", { masked: privacyMasked })}/mo
                     </div>
                     <div className="text-[10px] text-slate-500">
-                      Planned capacity:{" "}
-                      {formatINR(goal.monthly_contribution_capacity_inr, {
-                        masked: privacyMasked,
-                      })}
-                      /mo
+                      {goal.active_sips_count
+                        ? `${goal.active_sips_count} active SIP${goal.active_sips_count > 1 ? "s" : ""}`
+                        : "No active SIP linked"}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 p-3">
+                    <div className="text-[11px] text-slate-500">
+                      Required SIP ({goal.assumed_return_pct ?? "—"}% p.a.)
+                    </div>
+                    <div className="mt-0.5 font-mono text-sm font-semibold text-slate-900">
+                      {goal.is_goal_achieved
+                        ? "₹0 (Achieved)"
+                        : `${formatINR(goal.required_monthly_sip_inr ?? "0.00", { masked: privacyMasked })}/mo`}
+                    </div>
+                    <div className="text-[10px] text-slate-500">
+                      Target: {formatINR(goal.inflation_adjusted_target_inr, { masked: privacyMasked })}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 p-3">
+                    <div className="text-[11px] text-slate-500">Monthly Gap</div>
+                    <div
+                      className={`mt-0.5 font-mono text-sm font-semibold ${
+                        goal.monthly_gap_status === "shortfall"
+                          ? "text-rose-700"
+                          : "text-emerald-700"
+                      }`}
+                    >
+                      {goal.monthly_gap_status === "achieved"
+                        ? "Achieved"
+                        : goal.monthly_gap_status === "surplus"
+                          ? `${formatINR(Math.abs(Number(goal.monthly_gap_inr ?? 0)).toFixed(2), { masked: privacyMasked })} ahead`
+                          : goal.monthly_gap_status === "on_target"
+                            ? "On Target"
+                            : `+${formatINR(goal.monthly_gap_inr ?? "0.00", { masked: privacyMasked })}/mo`}
+                    </div>
+                    <div className="text-[10px] text-slate-500">Required − Actual</div>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 p-3">
+                    <div className="text-[11px] text-slate-500">Projected Corpus (Est.)</div>
+                    <div className="mt-0.5 font-mono text-sm font-semibold text-slate-900">
+                      {formatINR(goal.projected_corpus_inr ?? "0.00", { masked: privacyMasked })}
+                    </div>
+                    <div
+                      className={`text-[10px] ${
+                        Number(goal.projected_vs_target_delta_inr ?? 0) >= 0
+                          ? "text-emerald-700"
+                          : "text-rose-700"
+                      }`}
+                    >
+                      {Number(goal.projected_vs_target_delta_inr ?? 0) >= 0
+                        ? `+${formatINR(goal.projected_vs_target_delta_inr ?? "0.00", { masked: privacyMasked })} vs target`
+                        : `${formatINR(goal.projected_vs_target_delta_inr ?? "0.00", { masked: privacyMasked })} vs target`}
                     </div>
                   </div>
                 </div>

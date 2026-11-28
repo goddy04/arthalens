@@ -114,6 +114,26 @@ export interface FinancialGoalItem {
   months_remaining: number;
   current_saved_inr: string;
   monthly_contribution_capacity_inr: string;
+  expected_return_pct?: string | null;
+  // 5 Independent Corpus-Based Metrics + Goal Progress
+  current_corpus_inr?: string;
+  total_invested_inr?: string;
+  valuation_status?: "current" | "outdated" | "unavailable" | "partial_unavailable";
+  valuation_warning?: string | null;
+  monthly_contribution_inr?: string;
+  active_sips_count?: number;
+  assumed_return_pct?: string;
+  expected_return_source?: "user_custom" | "model_default";
+  required_monthly_sip_inr?: string;
+  monthly_gap_inr?: string;
+  monthly_gap_status?: "achieved" | "shortfall" | "on_target" | "surplus";
+  projected_corpus_inr?: string;
+  projected_vs_target_delta_inr?: string;
+  goal_progress_pct?: string;
+  is_goal_achieved?: boolean;
+  progress_status?: "achieved" | "on_track" | "partial_shortfall" | "needs_action";
+  action_plan?: string;
+  // Legacy aliases
   paying_right_now_inr?: string;
   actual_current_value_inr?: string | null;
   linked_investments_count?: number;
@@ -276,6 +296,8 @@ export const goalsApi = {
       target_date?: string;
       current_saved_inr?: string;
       monthly_contribution_capacity_inr?: string;
+      expected_return_pct?: string | null;
+      clear_expected_return?: boolean;
       priority?: "essential" | "important" | "aspirational";
       status?: "active" | "achieved" | "paused";
     },
@@ -443,12 +465,64 @@ export interface CandidateFundMetrics {
   amc_name: string | null;
   latest_nav: string | null;
   latest_nav_date: string | null;
+  expense_ratio_pct?: string | null;
+  aum_crores?: string | null;
   cagr_1y: string | null;
   cagr_3y: string | null;
   cagr_5y: string | null;
   sharpe_3y: string | null;
+  sortino_3y?: string | null;
   std_dev_3y: string | null;
   max_drawdown_5y: string | null;
+}
+
+export interface RollingWindowSummary {
+  window_years: number;
+  window_count: number;
+  avg_pct: string;
+  median_pct: string;
+  best_pct: string;
+  worst_pct: string;
+  std_dev_pct: string;
+  positive_pct: string;
+  benchmark_beat_pct: string | null;
+}
+
+export interface FundEvaluationBreakdown {
+  category_model: string;
+  category_model_label: string;
+  overall_score: string;
+  category_rank: number;
+  peer_count: number;
+  data_sufficiency: "high" | "moderate" | "limited" | "insufficient";
+  weight_coverage_pct: string;
+  history_years: string;
+  history_start_date: string | null;
+  as_of_date: string | null;
+  data_source: string;
+  benchmark_name: string | null;
+  metric_contributions: {
+    metric: string;
+    label: string;
+    raw_value: number | null;
+    unit: string;
+    direction: "higher_better" | "lower_better";
+    weight_pct: number;
+    normalized_score: number | null;
+    weighted_contribution: number | null;
+    status: "available" | "unavailable";
+  }[];
+  rolling_summary: {
+    rolling_1y?: RollingWindowSummary | null;
+    rolling_3y?: RollingWindowSummary | null;
+    rolling_5y?: RollingWindowSummary | null;
+    tracking_error_3y?: string | null;
+    tracking_difference_3y?: string | null;
+    benchmark_alpha_3y?: string | null;
+  };
+  strengths: string[];
+  weaknesses: string[];
+  data_limitation_note: string | null;
 }
 
 export interface OtherGoalInvestment {
@@ -459,6 +533,9 @@ export interface OtherGoalInvestment {
   category: string | null;
   invested_amount_inr: string;
   current_value_inr: string | null;
+  valuation_status?: "current" | "outdated" | "unavailable";
+  valuation_as_of?: string | null;
+  active_sip_monthly_inr?: string;
   transaction_count: number;
 }
 
@@ -470,19 +547,36 @@ export interface GoalFeasibilityItem {
   months_remaining: number;
   target_amount_today_inr: string;
   inflation_adjusted_target_inr: string;
+  // 5 Independent Corpus-Based Metrics + Goal Progress
+  current_corpus_inr?: string;
+  linked_investments_market_value_inr?: string;
+  total_invested_inr?: string;
+  valuation_status?: "current" | "outdated" | "unavailable" | "partial_unavailable";
+  valuation_warning?: string | null;
+  monthly_contribution_inr?: string;
+  active_sips_count?: number;
   assumed_return_pct: string;
+  expected_return_source?: "user_custom" | "model_default";
   required_monthly_sip_inr: string;
+  monthly_gap_inr?: string;
+  monthly_gap_status?: "achieved" | "shortfall" | "on_target" | "surplus";
+  projected_corpus_inr: string;
+  projected_corpus_from_existing_inr?: string;
+  projected_corpus_from_sips_inr?: string;
+  projected_vs_target_delta_inr?: string;
+  goal_progress_pct?: string;
+  is_goal_achieved?: boolean;
+  // Legacy aliases
   allocated_monthly_sip_inr: string;
   paying_now_monthly_inr?: string;
   actual_invested_total_inr?: string;
   actual_current_value_inr?: string | null;
   total_invested_over_horizon_inr?: string;
-  projected_corpus_inr: string;
   shortfall_inr: string;
   extra_monthly_sip_needed_inr: string;
   achievement_pct: string;
   is_enough?: boolean;
-  status: "on_track" | "partial_shortfall" | "needs_action";
+  status: "achieved" | "on_track" | "partial_shortfall" | "needs_action";
   action_plan: string;
   other_investments?: OtherGoalInvestment[];
 }
@@ -501,9 +595,12 @@ export interface RecommendationLineItem {
   monthly_amount_inr: string;
   actual_invested_inr?: string;
   actual_current_value_inr?: string | null;
+  actual_valuation_status?: "current" | "outdated" | "unavailable";
+  active_sip_monthly_inr?: string;
   actual_txn_count?: number;
   rationale: string[];
   risks: string[];
+  evaluation?: FundEvaluationBreakdown | null;
   alternatives: {
     scheme_code: string;
     scheme_name: string;
@@ -511,6 +608,9 @@ export interface RecommendationLineItem {
     latest_nav: string;
     cagr_3y?: string | null;
     cagr_5y?: string | null;
+    overall_score?: string | null;
+    category_rank?: number | null;
+    rolling_3y_median?: string | null;
   }[];
 }
 
@@ -615,10 +715,14 @@ export interface SipPlanItem {
   id: string;
   scheme_code: string;
   scheme_name: string;
+  goal_id?: string | null;
+  goal_name?: string | null;
   amount_inr: string;
+  monthly_equivalent_inr?: string;
   day_of_month: number;
-  frequency: string;
+  frequency: "monthly" | "weekly" | "quarterly" | string;
   start_date: string;
+  end_date?: string | null;
   status: "active" | "paused" | "cancelled";
 }
 
@@ -705,9 +809,12 @@ export const portfolioApi = {
     portfolioId: string,
     payload: {
       scheme_code: string;
+      goal_id?: string | null;
       amount_inr: string;
       day_of_month: number;
+      frequency?: "monthly" | "weekly" | "quarterly";
       start_date: string;
+      end_date?: string | null;
     },
   ) =>
     apiRequest<{ id: string; status: string }>(`/api/v1/portfolios/${portfolioId}/sips`, {
@@ -722,6 +829,24 @@ export const portfolioApi = {
     apiRequest<{ id: string; status: string }>(
       `/api/v1/portfolios/${portfolioId}/sips/${sipId}`,
       { method: "PATCH", body: JSON.stringify({ status }) },
+    ),
+  updateSip: (
+    portfolioId: string,
+    sipId: string,
+    payload: {
+      status?: "active" | "paused" | "cancelled";
+      amount_inr?: string;
+      day_of_month?: number;
+      frequency?: "monthly" | "weekly" | "quarterly";
+      end_date?: string | null;
+      clear_end_date?: boolean;
+      goal_id?: string | null;
+      clear_goal?: boolean;
+    },
+  ) =>
+    apiRequest<{ id: string; status: string }>(
+      `/api/v1/portfolios/${portfolioId}/sips/${sipId}`,
+      { method: "PATCH", body: JSON.stringify(payload) },
     ),
   listWatchlist: () => apiRequest<WatchlistEntry[]>("/api/v1/portfolios/watchlists/items"),
   addWatchlist: (payload: { scheme_code: string; thesis_notes?: string }) =>

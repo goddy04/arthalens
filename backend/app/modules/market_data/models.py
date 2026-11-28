@@ -112,6 +112,7 @@ class MutualFundScheme(Base):
     launch_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     riskometer: Mapped[str | None] = mapped_column(String(32), nullable=True)
     exit_load_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    debt_metrics_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     tax_category: Mapped[str] = mapped_column(
         String(32), nullable=False, default="equity_oriented"
     )  # equity_oriented | debt_50aa | hybrid_other | gold_etf | gold_fof | international
@@ -165,6 +166,7 @@ class MFMetricsCache(Base):
     sortino_3y: Mapped[Decimal | None] = mapped_column(Numeric(10, 4), nullable=True)
     max_drawdown_5y: Mapped[Decimal | None] = mapped_column(Numeric(10, 4), nullable=True)
     top10_concentration_pct: Mapped[Decimal | None] = mapped_column(Numeric(8, 4), nullable=True)
+    rolling_metrics_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     computed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

@@ -58,6 +58,7 @@ class FinancialGoal(Base):
         String(20), nullable=False, default="important"
     )  # essential | important | aspirational
     risk_override: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    expected_return_pct: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="active"
     )  # active | achieved | paused

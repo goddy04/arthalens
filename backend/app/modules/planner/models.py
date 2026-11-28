@@ -73,6 +73,7 @@ class RecommendationItem(Base):
     alternatives_json: Mapped[list[dict[str, str]]] = mapped_column(
         JSONB, nullable=False, default=list
     )
+    evaluation_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
 
 
 class RecommendationHistory(Base):

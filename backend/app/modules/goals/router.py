@@ -8,10 +8,19 @@ from fastapi import APIRouter, HTTPException, status
 from sqlalchemy import select
 
 from app.modules.auth.dependencies import CsrfProtected, CurrentUser, DbSession
-from app.modules.goals.domain import classify_horizon, compute_goal_projection, months_between
+from app.modules.goals.domain import (
+    HORIZON_SCENARIO_RETURNS,
+    classify_horizon,
+    compute_goal_projection,
+    months_between,
+)
 from app.modules.goals.models import FinancialGoal
 from app.modules.goals.schemas import GoalCreateRequest, GoalSimulateRequest, GoalUpdateRequest
-from app.modules.planner.goal_tracking import GoalActualInvestments, aggregate_goal_transactions
+from app.modules.planner.goal_tracking import (
+    GoalActualInvestments,
+    aggregate_goal_transactions,
+    compute_goal_corpus_metrics,
+)
 
 router = APIRouter(prefix="/goals", tags=["goals"])
 
@@ -32,7 +41,19 @@ def _serialize_goal(
         target_date=goal.target_date,
         horizon_override=goal.horizon_bucket if goal.horizon_overridden else None,
     )
-    paying_now = actual.total_invested_inr if actual is not None else 0
+    default_return = HORIZON_SCENARIO_RETURNS[proj.horizon_bucket]["moderate"]
+    corpus_metrics = compute_goal_corpus_metrics(
+        goal_id=goal.id,
+        goal_name=goal.name,
+        horizon_bucket=proj.horizon_bucket,
+        target_date=goal.target_date,
+        target_amount_today_inr=goal.target_amount_today_inr,
+        inflation_rate_pct=goal.inflation_rate_pct,
+        current_saved_inr=goal.current_saved_inr,
+        default_return_pct=default_return,
+        expected_return_override_pct=goal.expected_return_pct,
+        actual=actual,
+    )
     return {
         "id": str(goal.id),
         "name": goal.name,
@@ -46,12 +67,30 @@ def _serialize_goal(
         "months_remaining": proj.months_remaining,
         "current_saved_inr": f"{goal.current_saved_inr:.2f}",
         "monthly_contribution_capacity_inr": f"{goal.monthly_contribution_capacity_inr:.2f}",
-        "paying_right_now_inr": f"{paying_now:.2f}",
-        "actual_current_value_inr": (
-            f"{actual.total_current_value_inr:.2f}"
-            if actual is not None and actual.total_current_value_inr is not None
-            else None
+        "expected_return_pct": (
+            f"{goal.expected_return_pct:.2f}" if goal.expected_return_pct is not None else None
         ),
+        # 5 Independent Corpus-Based Metrics + Goal Progress
+        "current_corpus_inr": corpus_metrics["current_corpus_inr"],
+        "total_invested_inr": corpus_metrics["total_invested_inr"],
+        "valuation_status": corpus_metrics["valuation_status"],
+        "valuation_warning": corpus_metrics["valuation_warning"],
+        "monthly_contribution_inr": corpus_metrics["monthly_contribution_inr"],
+        "active_sips_count": corpus_metrics["active_sips_count"],
+        "assumed_return_pct": corpus_metrics["assumed_return_pct"],
+        "expected_return_source": corpus_metrics["expected_return_source"],
+        "required_monthly_sip_inr": corpus_metrics["required_monthly_sip_inr"],
+        "monthly_gap_inr": corpus_metrics["monthly_gap_inr"],
+        "monthly_gap_status": corpus_metrics["monthly_gap_status"],
+        "projected_corpus_inr": corpus_metrics["projected_corpus_inr"],
+        "projected_vs_target_delta_inr": corpus_metrics["projected_vs_target_delta_inr"],
+        "goal_progress_pct": corpus_metrics["goal_progress_pct"],
+        "is_goal_achieved": corpus_metrics["is_goal_achieved"],
+        "progress_status": corpus_metrics["status"],
+        "action_plan": corpus_metrics["action_plan"],
+        # Legacy aliases kept for backwards compatibility
+        "paying_right_now_inr": corpus_metrics["monthly_contribution_inr"],
+        "actual_current_value_inr": corpus_metrics["linked_investments_market_value_inr"],
         "linked_investments_count": len(actual.entries) if actual is not None else 0,
         "priority": goal.priority,
         "status": goal.status,
@@ -102,6 +141,7 @@ async def create_goal(
         monthly_contribution_capacity_inr=payload.monthly_contribution_capacity_inr,
         priority=payload.priority,
         risk_override=payload.risk_override,
+        expected_return_pct=payload.expected_return_pct,
     )
     session.add(goal)
     await session.commit()
@@ -137,8 +177,12 @@ async def update_goal(
 
     updates = payload.model_dump(exclude_unset=True)
     horizon_override = updates.pop("horizon_override", None)
+    clear_expected_return = updates.pop("clear_expected_return", False)
     for field_name, value in updates.items():
         setattr(goal, field_name, value.strip() if isinstance(value, str) and field_name == "name" else value)
+
+    if clear_expected_return:
+        goal.expected_return_pct = None
 
     if horizon_override is not None:
         goal.horizon_bucket = horizon_override

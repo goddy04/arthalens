@@ -66,9 +66,19 @@ export default function PortfolioPage() {
 
   // SIP Form
   const [sipScheme, setSipScheme] = useState("122639");
+  const [sipGoalId, setSipGoalId] = useState("");
   const [sipAmount, setSipAmount] = useState("5000");
+  const [sipFreq, setSipFreq] = useState<"monthly" | "weekly" | "quarterly">("monthly");
   const [sipDay, setSipDay] = useState("5");
   const [sipStart, setSipStart] = useState("2026-01-05");
+  const [sipEnd, setSipEnd] = useState("");
+
+  // Inline SIP Editor
+  const [editingSipId, setEditingSipId] = useState<string | null>(null);
+  const [editSipAmount, setEditSipAmount] = useState("");
+  const [editSipFreq, setEditSipFreq] = useState<"monthly" | "weekly" | "quarterly">("monthly");
+  const [editSipGoalId, setEditSipGoalId] = useState("");
+  const [editSipEnd, setEditSipEnd] = useState("");
 
   // Watchlist Form
   const [watchScheme, setWatchScheme] = useState("");
@@ -248,17 +258,57 @@ export default function PortfolioPage() {
     if (!portfolioId) return;
     setSaving(true);
     setError(null);
+    setFeedback(null);
     try {
       await portfolioApi.createSip(portfolioId, {
-        scheme_code: sipScheme,
+        scheme_code: sipScheme.trim(),
+        goal_id: sipGoalId || null,
         amount_inr: sipAmount,
         day_of_month: Number(sipDay) || 5,
+        frequency: sipFreq,
         start_date: sipStart,
+        end_date: sipEnd || null,
       });
       await refreshPortfolio(portfolioId);
-      setFeedback("SIP plan saved.");
+      setSipEnd("");
+      setFeedback("Recurring SIP saved and goal Monthly Contribution updated.");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not save SIP plan.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function startEditSip(sip: SipPlanItem) {
+    setEditingSipId(sip.id);
+    setEditSipAmount(sip.amount_inr);
+    setEditSipFreq(
+      sip.frequency === "weekly" || sip.frequency === "quarterly" ? sip.frequency : "monthly",
+    );
+    setEditSipGoalId(sip.goal_id ?? "");
+    setEditSipEnd(sip.end_date ?? "");
+    setError(null);
+  }
+
+  async function handleSaveEditSip(sipId: string) {
+    if (!portfolioId) return;
+    setSaving(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      await portfolioApi.updateSip(portfolioId, sipId, {
+        amount_inr: editSipAmount,
+        frequency: editSipFreq,
+        goal_id: editSipGoalId || undefined,
+        clear_goal: !editSipGoalId,
+        end_date: editSipEnd || undefined,
+        clear_end_date: !editSipEnd,
+      });
+      setEditingSipId(null);
+      await refreshPortfolio(portfolioId);
+      setFeedback("Recurring SIP updated and goal Monthly Contribution recalculated.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not update SIP plan.");
     } finally {
       setSaving(false);
     }
@@ -922,99 +972,257 @@ export default function PortfolioPage() {
             className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
           >
             <h2 className="text-sm font-semibold text-slate-900">Track Recurring SIP</h2>
-            <input
-              type="text"
-              required
-              value={sipScheme}
-              onChange={(e) => setSipScheme(e.target.value)}
-              placeholder="AMFI Scheme Code"
-              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-            />
-            <input
-              type="number"
-              required
-              min="100"
-              value={sipAmount}
-              onChange={(e) => setSipAmount(e.target.value)}
-              placeholder="Monthly Amount (₹)"
-              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-            />
-            <div className="grid grid-cols-2 gap-2">
+            <p className="text-xs text-slate-500">
+              Active SIPs linked to a goal drive your goal&apos;s ongoing Monthly Contribution and
+              corpus projection.
+            </p>
+            <div>
+              <label className="block text-xs text-slate-600">AMFI Scheme Code</label>
               <input
-                type="number"
-                min="1"
-                max="28"
-                value={sipDay}
-                onChange={(e) => setSipDay(e.target.value)}
-                placeholder="SIP Day (1-28)"
-                className="rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                type="text"
+                required
+                value={sipScheme}
+                onChange={(e) => setSipScheme(e.target.value)}
+                placeholder="e.g., 122639"
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
               />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700">
+                Which financial goal is this SIP for?
+              </label>
+              <select
+                value={sipGoalId}
+                onChange={(e) => setSipGoalId(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                <option value="">Not linked to any specific goal</option>
+                {goals.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name} ({g.horizon_bucket}-term)
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs text-slate-600">SIP Amount (₹)</label>
+                <input
+                  type="number"
+                  required
+                  min="100"
+                  step="0.01"
+                  value={sipAmount}
+                  onChange={(e) => setSipAmount(e.target.value)}
+                  placeholder="Amount (₹)"
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600">Frequency</label>
+                <select
+                  value={sipFreq}
+                  onChange={(e) => setSipFreq(e.target.value as typeof sipFreq)}
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm"
+                >
+                  <option value="monthly">Monthly</option>
+                  <option value="weekly">Weekly</option>
+                  <option value="quarterly">Quarterly</option>
+                </select>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs text-slate-600">SIP Day (1–28)</label>
+                <input
+                  type="number"
+                  min="1"
+                  max="28"
+                  value={sipDay}
+                  onChange={(e) => setSipDay(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600">Start Date</label>
+                <input
+                  type="date"
+                  required
+                  value={sipStart}
+                  onChange={(e) => setSipStart(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-2.5 py-2 text-sm"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-600">End Date (optional)</label>
               <input
                 type="date"
-                value={sipStart}
-                onChange={(e) => setSipStart(e.target.value)}
-                className="rounded-xl border border-slate-300 px-2.5 py-2 text-sm"
+                value={sipEnd}
+                onChange={(e) => setSipEnd(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 px-2.5 py-2 text-sm"
               />
             </div>
             <button
               type="submit"
               disabled={saving}
-              className="w-full rounded-xl bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800"
+              className="w-full rounded-xl bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-60"
             >
-              Add SIP Plan
+              Add Recurring SIP
             </button>
           </form>
 
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-2">
-            <h2 className="text-sm font-semibold text-slate-900">Your SIP Schedule</h2>
+            <h2 className="text-sm font-semibold text-slate-900">Your Recurring SIP Schedules</h2>
             {sips.length === 0 ? (
-              <p className="mt-3 text-xs text-slate-500">No SIP schedules tracked yet.</p>
+              <p className="mt-3 text-xs text-slate-500">
+                No recurring SIP schedules tracked yet. Add an active SIP on the left to power your
+                goal&apos;s ongoing Monthly Contribution.
+              </p>
             ) : (
               <div className="mt-3 space-y-2.5">
-                {sips.map((sip) => (
-                  <div
-                    key={sip.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 p-3 text-xs"
-                  >
-                    <div>
-                      <div className="font-semibold text-slate-900">{sip.scheme_name}</div>
-                      <div className="text-slate-600">
-                        {formatINR(sip.amount_inr, { masked: privacyMasked })} / {sip.frequency} ·
-                        Day {sip.day_of_month} ·{" "}
-                        <strong className="capitalize">{sip.status}</strong>
+                {sips.map((sip) => {
+                  if (editingSipId === sip.id) {
+                    return (
+                      <div
+                        key={sip.id}
+                        className="space-y-2.5 rounded-xl border border-emerald-300 bg-emerald-50/40 p-3.5 text-xs"
+                      >
+                        <div className="font-semibold text-slate-900">
+                          Editing SIP: {sip.scheme_name}
+                        </div>
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                          <div>
+                            <label className="block text-[11px] text-slate-600">Amount (₹)</label>
+                            <input
+                              type="number"
+                              min="100"
+                              step="0.01"
+                              value={editSipAmount}
+                              onChange={(e) => setEditSipAmount(e.target.value)}
+                              className="mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-600">Frequency</label>
+                            <select
+                              value={editSipFreq}
+                              onChange={(e) => setEditSipFreq(e.target.value as typeof editSipFreq)}
+                              className="mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                            >
+                              <option value="monthly">Monthly</option>
+                              <option value="weekly">Weekly</option>
+                              <option value="quarterly">Quarterly</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-600">Goal</label>
+                            <select
+                              value={editSipGoalId}
+                              onChange={(e) => setEditSipGoalId(e.target.value)}
+                              className="mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                            >
+                              <option value="">No specific goal</option>
+                              {goals.map((g) => (
+                                <option key={g.id} value={g.id}>
+                                  {g.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-600">End Date</label>
+                            <input
+                              type="date"
+                              value={editSipEnd}
+                              onChange={(e) => setEditSipEnd(e.target.value)}
+                              className="mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingSipId(null)}
+                            className="rounded-lg border border-slate-300 bg-white px-3 py-1 font-medium text-slate-700"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() => void handleSaveEditSip(sip.id)}
+                            className="rounded-lg bg-emerald-700 px-3 py-1 font-medium text-white hover:bg-emerald-800"
+                          >
+                            Save SIP
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div
+                      key={sip.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 p-3 text-xs"
+                    >
+                      <div>
+                        <div className="flex flex-wrap items-center gap-1.5 font-semibold text-slate-900">
+                          <span>{sip.scheme_name}</span>
+                          {sip.goal_name && (
+                            <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-medium text-sky-800 ring-1 ring-sky-200">
+                              Goal: {sip.goal_name}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 text-slate-600">
+                          {formatINR(sip.amount_inr, { masked: privacyMasked })} / {sip.frequency}
+                          {sip.frequency !== "monthly" && sip.monthly_equivalent_inr
+                            ? ` (~${formatINR(sip.monthly_equivalent_inr, { masked: privacyMasked })}/mo)`
+                            : ""}{" "}
+                          · Day {sip.day_of_month}
+                          {sip.end_date ? ` · Ends ${sip.end_date}` : ""} ·{" "}
+                          <strong className="capitalize">{sip.status}</strong>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => startEditSip(sip)}
+                          className="rounded-lg border border-slate-200 px-2 py-1 font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          Edit
+                        </button>
+                        {sip.status !== "active" && (
+                          <button
+                            type="button"
+                            onClick={() => void handleSipStatus(sip.id, "active")}
+                            className="rounded-lg bg-emerald-50 px-2.5 py-1 font-medium text-emerald-800"
+                          >
+                            Resume
+                          </button>
+                        )}
+                        {sip.status === "active" && (
+                          <button
+                            type="button"
+                            onClick={() => void handleSipStatus(sip.id, "paused")}
+                            className="rounded-lg bg-amber-50 px-2.5 py-1 font-medium text-amber-900"
+                          >
+                            Pause
+                          </button>
+                        )}
+                        {sip.status !== "cancelled" && (
+                          <button
+                            type="button"
+                            onClick={() => void handleSipStatus(sip.id, "cancelled")}
+                            className="rounded-lg bg-rose-50 px-2.5 py-1 font-medium text-rose-800"
+                          >
+                            Cancel
+                          </button>
+                        )}
                       </div>
                     </div>
-                    <div className="flex gap-1.5">
-                      {sip.status !== "active" && (
-                        <button
-                          type="button"
-                          onClick={() => void handleSipStatus(sip.id, "active")}
-                          className="rounded-lg bg-emerald-50 px-2.5 py-1 font-medium text-emerald-800"
-                        >
-                          Resume
-                        </button>
-                      )}
-                      {sip.status === "active" && (
-                        <button
-                          type="button"
-                          onClick={() => void handleSipStatus(sip.id, "paused")}
-                          className="rounded-lg bg-amber-50 px-2.5 py-1 font-medium text-amber-900"
-                        >
-                          Pause
-                        </button>
-                      )}
-                      {sip.status !== "cancelled" && (
-                        <button
-                          type="button"
-                          onClick={() => void handleSipStatus(sip.id, "cancelled")}
-                          className="rounded-lg bg-rose-50 px-2.5 py-1 font-medium text-rose-800"
-                        >
-                          Cancel
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

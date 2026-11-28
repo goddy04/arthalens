@@ -1,7 +1,7 @@
 """Personalized Portfolio Builder routes (strictly hypothetical model proposals)."""
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -13,7 +13,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from app.modules.auth.dependencies import CsrfProtected, CurrentUser, DbSession, write_audit_log
 from app.modules.goals.models import FinancialGoal
 from app.modules.market_data.mfapi import ensure_scheme_nav_history
-from app.modules.market_data.models import MFMetricsCache, MutualFundScheme
+from app.modules.market_data.models import MFMetricsCache, MFPortfolioHolding, MutualFundScheme
 from app.modules.mf_intelligence.analytics import compute_all_mf_metrics
 from app.modules.planner.domain import GoalInput, build_personalized_portfolio_plan
 from app.modules.planner.goal_tracking import (
@@ -27,6 +27,14 @@ from app.modules.planner.models import (
     RecommendationHistory,
     RecommendationItem,
 )
+from app.modules.planner.scoring import (
+    FundEvaluationInput,
+    FundEvaluationResult,
+    UserSuitabilityContext,
+    evaluate_and_rank_category_peers,
+    resolve_category_model_id,
+)
+from app.modules.portfolio.models import PortfolioHolding
 from app.modules.profile.domain import (
     HIGH_INTEREST_DEBT_THRESHOLD_PCT,
     evaluate_financial_readiness,
@@ -79,16 +87,65 @@ def _fmt_dec(val: Decimal | None, places: int = 2) -> str | None:
     return f"{val:.{places}f}" if val is not None else None
 
 
+# Category benchmark proxies (official Direct Growth index/category funds cached in MFNavHistory)
+CATEGORY_BENCHMARK_PROXIES: dict[str, tuple[str, str]] = {
+    "Index Fund - Nifty 50": ("Nifty 50 Index Proxy (UTI Nifty 50 Direct)", "UTI Nifty 50 Index"),
+    "Flexi Cap Fund": ("Nifty 50 / Large-Cap Equity Benchmark Proxy", "UTI Nifty 50 Index"),
+    "Mid Cap Fund": ("Nifty Midcap 150 Index Proxy", "Motilal Oswal Nifty Midcap 150 Index"),
+    "Small Cap Fund": ("Nifty Smallcap 250 Index Proxy", "Motilal Oswal Nifty Smallcap 250 Index"),
+    "Balanced Advantage Fund": ("Nifty 50 Equity Proxy", "UTI Nifty 50 Index"),
+    "Gold Fund": ("Domestic Gold Benchmark Proxy", "SBI Gold"),
+    "Liquid Fund": ("Liquid Benchmark Proxy", "HDFC Liquid Fund"),
+    "Short Duration Fund": ("Short Duration Debt Proxy", "HDFC Short Term Debt"),
+    "Arbitrage Fund": ("Arbitrage Category Proxy", "Kotak Equity Arbitrage"),
+}
+
+
+async def _resolve_category_benchmark_series(
+    session: DbSession,
+    sebi_category: str,
+) -> tuple[list[tuple[date, Decimal]] | None, str | None]:
+    """Fetch cached historical NAV series of an appropriate category benchmark proxy."""
+    spec = CATEGORY_BENCHMARK_PROXIES.get(sebi_category)
+    if not spec:
+        return None, None
+    label, name_kw = spec
+    bench_scheme = (
+        await session.execute(
+            select(MutualFundScheme)
+            .where(
+                MutualFundScheme.is_active.is_(True),
+                MutualFundScheme.plan_type == "direct",
+                MutualFundScheme.option_type == "growth",
+                MutualFundScheme.scheme_name.ilike(f"%{name_kw}%"),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if bench_scheme is None:
+        return None, None
+    try:
+        series = await asyncio.wait_for(ensure_scheme_nav_history(session, bench_scheme), timeout=6.0)
+        return (series if len(series) >= 60 else None), label
+    except Exception:
+        return None, None
+
+
 async def _ensure_metrics_for_scheme(
     session: DbSession,
     scheme: MutualFundScheme,
+    *,
+    benchmark_series: list[tuple[date, Decimal]] | None = None,
+    benchmark_name: str = "Category Benchmark",
 ) -> MFMetricsCache | None:
-    """Return cached quantitative metrics or fetch/compute live AMFI/MFAPI history safely."""
+    """Return cached quantitative + rolling metrics or compute/cache live AMFI/MFAPI history safely."""
     cached = (
         await session.execute(select(MFMetricsCache).where(MFMetricsCache.scheme_id == scheme.id))
     ).scalar_one_or_none()
+    has_rolling = cached is not None and cached.rolling_metrics_json is not None
     if (
         cached is not None
+        and has_rolling
         and scheme.latest_nav_date is not None
         and (scheme.latest_nav_date - cached.as_of_date).days <= 14
     ):
@@ -96,13 +153,18 @@ async def _ensure_metrics_for_scheme(
 
     try:
         series = await asyncio.wait_for(ensure_scheme_nav_history(session, scheme), timeout=8.0)
-        computed = compute_all_mf_metrics(series)
+        computed = compute_all_mf_metrics(
+            series,
+            benchmark_series=benchmark_series,
+            benchmark_name=benchmark_name,
+        )
     except Exception:
         return cached
 
     if computed is None:
         return cached
 
+    rolling_json = computed.to_rolling_json(data_source="AMFI / MFapi Validated NAV History")
     stmt = pg_insert(MFMetricsCache).values(
         scheme_id=scheme.id,
         as_of_date=computed.as_of_date,
@@ -117,6 +179,7 @@ async def _ensure_metrics_for_scheme(
         sharpe_3y=computed.sharpe_3y,
         sortino_3y=computed.sortino_3y,
         max_drawdown_5y=computed.max_drawdown_5y,
+        rolling_metrics_json=rolling_json,
         computed_at=datetime.now(UTC),
     )
     stmt = stmt.on_conflict_do_update(
@@ -134,6 +197,7 @@ async def _ensure_metrics_for_scheme(
             "sharpe_3y": stmt.excluded.sharpe_3y,
             "sortino_3y": stmt.excluded.sortino_3y,
             "max_drawdown_5y": stmt.excluded.max_drawdown_5y,
+            "rolling_metrics_json": stmt.excluded.rolling_metrics_json,
             "computed_at": stmt.excluded.computed_at,
         },
     )
@@ -144,41 +208,50 @@ async def _ensure_metrics_for_scheme(
     ).scalar_one_or_none()
 
 
-def _quant_score(
-    *,
-    asset_class: str,
-    scheme: MutualFundScheme,
-    metrics: MFMetricsCache | None,
-) -> float:
-    """Rank candidates deterministically using real historical CAGR, Sharpe, and Drawdown."""
-    amc = (scheme.amc_name or "").lower()
-    amc_bonus = 2.0 if any(p.lower() in amc for p in PREFERRED_AMCS) else 0.0
-    if metrics is None:
-        return amc_bonus
+def _to_float(val: Any) -> float | None:
+    if val is None or val == "":
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
 
-    c1 = float(metrics.cagr_1y) if metrics.cagr_1y is not None else None
-    c3 = float(metrics.cagr_3y) if metrics.cagr_3y is not None else None
-    c5 = float(metrics.cagr_5y) if metrics.cagr_5y is not None else None
-    sharpe = float(metrics.sharpe_3y) if metrics.sharpe_3y is not None else 0.0
-    mdd = abs(float(metrics.max_drawdown_5y)) if metrics.max_drawdown_5y is not None else 15.0
-    std = float(metrics.std_dev_3y) if metrics.std_dev_3y is not None else 10.0
 
-    # Strongly prefer funds with a real 3Y+ / 5Y+ track record over newly launched NFOs
-    history_bonus = (10.0 if c3 is not None else 0.0) + (6.0 if c5 is not None else 0.0)
-
-    if asset_class == "debt":
-        ret = (c3 if c3 is not None else (c1 or 0.0))
-        return history_bonus + amc_bonus + ret * 1.8 - std * 1.2 - mdd * 0.5
-    if asset_class == "gold":
-        ret = (c5 if c5 is not None else (c3 if c3 is not None else (c1 or 0.0)))
-        return history_bonus + amc_bonus + ret * 1.0 - std * 0.2
-    # Equity & Hybrid: reward strong 3Y/5Y CAGR + Sharpe ratio, penalize excessive drawdown
-    ret = (
-        (0.5 * c5 + 0.5 * c3)
-        if (c5 is not None and c3 is not None)
-        else (c3 if c3 is not None else (c1 or 0.0))
+async def _derive_credit_quality_score(
+    session: DbSession, scheme: MutualFundScheme
+) -> float | None:
+    """Derive 0..100 credit quality score from scheme debt metadata or imported AMC holdings."""
+    if scheme.debt_metrics_json and scheme.debt_metrics_json.get("credit_quality_score") is not None:
+        return _to_float(scheme.debt_metrics_json.get("credit_quality_score"))
+    latest_m = (
+        await session.execute(
+            select(func.max(MFPortfolioHolding.disclosure_month)).where(
+                MFPortfolioHolding.scheme_id == scheme.id
+            )
+        )
+    ).scalar_one()
+    if latest_m is None:
+        return None
+    rows = (
+        await session.execute(
+            select(MFPortfolioHolding).where(
+                MFPortfolioHolding.scheme_id == scheme.id,
+                MFPortfolioHolding.disclosure_month == latest_m,
+                MFPortfolioHolding.credit_rating.is_not(None),
+            )
+        )
+    ).scalars().all()
+    if not rows:
+        return None
+    total_w = sum(float(r.weight_pct) for r in rows)
+    if total_w <= 0:
+        return None
+    high_grade = sum(
+        float(r.weight_pct)
+        for r in rows
+        if any(tag in (r.credit_rating or "").upper() for tag in ("SOV", "AAA", "A1+", "TREPS", "CASH"))
     )
-    return history_bonus + amc_bonus + ret * 1.0 + sharpe * 4.5 - mdd * 0.2
+    return round(min(100.0, (high_grade / total_w) * 100.0), 2)
 
 
 async def _shortlist_schemes_for_category(
@@ -187,8 +260,14 @@ async def _shortlist_schemes_for_category(
     asset_class: str,
     sebi_category: str,
     direct_only: bool,
-) -> tuple[MutualFundScheme | None, MFMetricsCache | None, list[dict[str, Any]]]:
-    """Shortlist 1 primary + up to 2 alternatives ranked by real AMFI/MFAPI historical metrics."""
+    suitability: UserSuitabilityContext | None = None,
+) -> tuple[
+    MutualFundScheme | None,
+    MFMetricsCache | None,
+    FundEvaluationResult | None,
+    list[dict[str, Any]],
+]:
+    """Shortlist 1 primary + up to 2 runner-ups using the category-specific rolling & risk engine."""
     sub_cat_kw, name_kw, excluded = CATEGORY_SEARCH_FILTERS.get(
         sebi_category, (sebi_category, None, ())
     )
@@ -213,16 +292,12 @@ async def _shortlist_schemes_for_category(
     res = await session.execute(stmt.limit(120))
     raw_candidates = list(res.scalars().all())
 
-    # Apply strict exclusion filter (e.g., no Gold+Silver FoF when user wants Gold Fund)
     candidates = [
-        c
-        for c in raw_candidates
-        if not any(bad in c.scheme_name.lower() for bad in excluded)
+        c for c in raw_candidates if not any(bad in c.scheme_name.lower() for bad in excluded)
     ] or raw_candidates
     if not candidates:
-        return None, None, []
+        return None, None, None, []
 
-    # Pre-select up to 5 distinct top-AMC candidates to evaluate with live historical NAV data
     def _amc_priority(s: MutualFundScheme) -> tuple[int, str]:
         amc = s.amc_name or ""
         try:
@@ -242,57 +317,156 @@ async def _shortlist_schemes_for_category(
         if len(pool) >= 5:
             break
 
-    # Fetch/compute real historical metrics sequentially on the shared AsyncSession
-    scored: list[tuple[float, MutualFundScheme, MFMetricsCache | None]] = []
-    for cand in pool:
-        m = await _ensure_metrics_for_scheme(session, cand)
-        score = _quant_score(asset_class=asset_class, scheme=cand, metrics=m)
-        scored.append((score, cand, m))
+    bench_series, bench_name = await _resolve_category_benchmark_series(session, sebi_category)
+    model_id = resolve_category_model_id(asset_class, sebi_category)
 
-    scored.sort(key=lambda x: x[0], reverse=True)
-    _, primary, primary_metrics = scored[0]
+    eval_inputs: list[FundEvaluationInput] = []
+    scheme_by_code: dict[str, MutualFundScheme] = {}
+    metrics_by_code: dict[str, MFMetricsCache | None] = {}
+
+    for cand in pool:
+        m = await _ensure_metrics_for_scheme(
+            session,
+            cand,
+            benchmark_series=bench_series,
+            benchmark_name=bench_name or "Category Benchmark",
+        )
+        scheme_by_code[cand.amfi_scheme_code] = cand
+        metrics_by_code[cand.amfi_scheme_code] = m
+
+        rj = (m.rolling_metrics_json or {}) if m else {}
+        r1 = rj.get("rolling_1y") or {}
+        r3 = rj.get("rolling_3y") or {}
+        r5 = rj.get("rolling_5y") or {}
+        debt_meta = cand.debt_metrics_json or {}
+        credit_score = (
+            await _derive_credit_quality_score(session, cand) if model_id == "debt_fund" else None
+        )
+
+        metric_map: dict[str, float | None] = {
+            "cagr_1y": _to_float(m.cagr_1y) if m else None,
+            "cagr_3y": _to_float(m.cagr_3y) if m else None,
+            "cagr_5y": _to_float(m.cagr_5y) if m else None,
+            "sharpe_3y": _to_float(m.sharpe_3y) if m else None,
+            "sortino_3y": _to_float(m.sortino_3y) if m else None,
+            "std_dev_3y": _to_float(m.std_dev_3y) if m else None,
+            "max_drawdown_5y": _to_float(m.max_drawdown_5y) if m else None,
+            "expense_ratio_pct": _to_float(cand.expense_ratio_pct),
+            "aum_crores": _to_float(cand.aum_crores),
+            "top10_concentration_pct": _to_float(m.top10_concentration_pct) if m else None,
+            "rolling_1y_median": _to_float(r1.get("median_pct")),
+            "rolling_1y_positive_pct": _to_float(r1.get("positive_pct")),
+            "rolling_3y_median": _to_float(r3.get("median_pct"))
+            or (_to_float(m.rolling_3y_median) if m else None),
+            "rolling_3y_worst": _to_float(r3.get("worst_pct"))
+            or (_to_float(m.rolling_3y_min) if m else None),
+            "rolling_3y_std_dev": _to_float(r3.get("std_dev_pct")),
+            "rolling_3y_benchmark_beat_pct": _to_float(r3.get("benchmark_beat_pct")),
+            "rolling_5y_median": _to_float(r5.get("median_pct")),
+            "tracking_error_3y": _to_float(rj.get("tracking_error_3y")),
+            "tracking_difference_3y": _to_float(rj.get("tracking_difference_3y")),
+            "abs_tracking_difference_3y": _to_float(rj.get("abs_tracking_difference_3y")),
+            "benchmark_alpha_3y": _to_float(rj.get("benchmark_alpha_3y")),
+            "credit_quality_score": credit_score,
+            "modified_duration_yrs": _to_float(debt_meta.get("modified_duration_yrs")),
+            "ytm_pct": _to_float(debt_meta.get("ytm_pct")),
+        }
+
+        eval_inputs.append(
+            FundEvaluationInput(
+                scheme_code=cand.amfi_scheme_code,
+                scheme_name=cand.scheme_name,
+                amc_name=cand.amc_name,
+                asset_class=asset_class,
+                sebi_category=sebi_category,
+                history_years=_to_float(rj.get("history_years")) or 0.0,
+                history_start_date=rj.get("history_start_date"),
+                as_of_date=(
+                    m.as_of_date.isoformat()
+                    if m
+                    else (cand.latest_nav_date.isoformat() if cand.latest_nav_date else None)
+                ),
+                data_source=rj.get("data_source") or "AMFI Official Daily NAV",
+                benchmark_name=rj.get("benchmark_name") or bench_name,
+                metrics=metric_map,
+                rolling_summary={
+                    "rolling_1y": r1 or None,
+                    "rolling_3y": r3 or None,
+                    "rolling_5y": r5 or None,
+                    "tracking_error_3y": rj.get("tracking_error_3y"),
+                    "tracking_difference_3y": rj.get("tracking_difference_3y"),
+                    "benchmark_alpha_3y": rj.get("benchmark_alpha_3y"),
+                },
+            )
+        )
+
+    ranked = evaluate_and_rank_category_peers(
+        eval_inputs, model_id=model_id, suitability=suitability
+    )
+    top_eval = ranked[0]
+    primary = scheme_by_code[top_eval.scheme_code]
+    primary_metrics = metrics_by_code[top_eval.scheme_code]
+
     alternatives = [
         {
-            "scheme_code": alt.amfi_scheme_code,
-            "scheme_name": alt.scheme_name,
-            "amc_name": alt.amc_name or "",
-            "latest_nav": f"{alt.latest_nav:.4f}" if alt.latest_nav else "",
-            "cagr_3y": _fmt_dec(alt_m.cagr_3y) if alt_m else None,
-            "cagr_5y": _fmt_dec(alt_m.cagr_5y) if alt_m else None,
+            "scheme_code": alt_eval.scheme_code,
+            "scheme_name": alt_eval.scheme_name,
+            "amc_name": alt_eval.amc_name or "",
+            "latest_nav": (
+                f"{scheme_by_code[alt_eval.scheme_code].latest_nav:.4f}"
+                if scheme_by_code[alt_eval.scheme_code].latest_nav
+                else ""
+            ),
+            "cagr_3y": (
+                _fmt_dec(metrics_by_code[alt_eval.scheme_code].cagr_3y)  # type: ignore[union-attr]
+                if metrics_by_code[alt_eval.scheme_code]
+                else None
+            ),
+            "cagr_5y": (
+                _fmt_dec(metrics_by_code[alt_eval.scheme_code].cagr_5y)  # type: ignore[union-attr]
+                if metrics_by_code[alt_eval.scheme_code]
+                else None
+            ),
+            "overall_score": f"{alt_eval.overall_score:.1f}",
+            "category_rank": alt_eval.category_rank,
+            "rolling_3y_median": (
+                (alt_eval.rolling_summary.get("rolling_3y") or {}).get("median_pct")
+            ),
         }
-        for _, alt, alt_m in scored[1:3]
+        for alt_eval in ranked[1:3]
     ]
-    return primary, primary_metrics, alternatives
+    return primary, primary_metrics, top_eval, alternatives
 
 
 def _build_data_backed_reason(
     scheme: MutualFundScheme,
     metrics: MFMetricsCache | None,
+    evaluation: FundEvaluationResult | None = None,
 ) -> str:
-    """Create a transparent, data-backed explanation using real AMFI/MFAPI numbers only."""
+    """Create a transparent, data-backed explanation using real category-specific scores & rolling stats."""
     nav_part = (
-        f"Latest AMFI NAV: ₹{scheme.latest_nav:.2f} ({scheme.latest_nav_date.isoformat()})"
+        f"AMFI NAV: ₹{scheme.latest_nav:.2f} ({scheme.latest_nav_date.isoformat()})"
         if scheme.latest_nav is not None and scheme.latest_nav_date is not None
         else "Verified Direct Growth AMFI scheme"
     )
+    if evaluation is not None:
+        r3 = evaluation.rolling_summary.get("rolling_3y") or {}
+        highlights: list[str] = [
+            f"Score {evaluation.overall_score:.1f}/100 (Rank #{evaluation.category_rank}/{evaluation.peer_count} via {evaluation.category_model_label})"
+        ]
+        if r3.get("median_pct"):
+            highlights.append(f"3Y Rolling Median {r3['median_pct']}% (Worst {r3.get('worst_pct')}%)")
+        if r3.get("benchmark_beat_pct"):
+            highlights.append(f"Beat Benchmark {r3['benchmark_beat_pct']}% of 3Y windows")
+        if metrics and metrics.sortino_3y is not None:
+            highlights.append(f"3Y Sortino {metrics.sortino_3y:.2f}")
+        if metrics and metrics.max_drawdown_5y is not None:
+            highlights.append(f"5Y Max Drawdown {metrics.max_drawdown_5y:.2f}%")
+        return f"{' · '.join(highlights)}. ({nav_part})."
+
     if metrics is None:
         return f"Shortlisted Direct Growth scheme from {scheme.amc_name or 'AMFI catalog'} ({nav_part})."
-
-    stats: list[str] = []
-    if metrics.cagr_1y is not None:
-        stats.append(f"1Y CAGR {metrics.cagr_1y:.2f}%")
-    if metrics.cagr_3y is not None:
-        stats.append(f"3Y CAGR {metrics.cagr_3y:.2f}%")
-    if metrics.cagr_5y is not None:
-        stats.append(f"5Y CAGR {metrics.cagr_5y:.2f}%")
-    if metrics.sharpe_3y is not None:
-        stats.append(f"3Y Sharpe {metrics.sharpe_3y:.2f}")
-    if metrics.max_drawdown_5y is not None:
-        stats.append(f"5Y Max Drawdown {metrics.max_drawdown_5y:.2f}%")
-
-    if not stats:
-        return f"Shortlisted Direct Growth scheme from {scheme.amc_name or 'AMFI catalog'} ({nav_part})."
-    return f"Ranked #1 among shortlisted Direct Growth peers on actual NAV history: {', '.join(stats)}. ({nav_part})."
+    return f"Shortlisted Direct Growth scheme from {scheme.amc_name or 'AMFI catalog'} ({nav_part})."
 
 
 async def _serialize_recommendation(
@@ -354,10 +528,13 @@ async def _serialize_recommendation(
                 "amc_name": s.amc_name,
                 "latest_nav": _fmt_dec(s.latest_nav, 4),
                 "latest_nav_date": s.latest_nav_date.isoformat() if s.latest_nav_date else None,
+                "expense_ratio_pct": _fmt_dec(s.expense_ratio_pct),
+                "aum_crores": _fmt_dec(s.aum_crores),
                 "cagr_1y": _fmt_dec(m.cagr_1y) if m else None,
                 "cagr_3y": _fmt_dec(m.cagr_3y) if m else None,
                 "cagr_5y": _fmt_dec(m.cagr_5y) if m else None,
                 "sharpe_3y": _fmt_dec(m.sharpe_3y) if m else None,
+                "sortino_3y": _fmt_dec(m.sortino_3y) if m else None,
                 "std_dev_3y": _fmt_dec(m.std_dev_3y) if m else None,
                 "max_drawdown_5y": _fmt_dec(m.max_drawdown_5y) if m else None,
             }
@@ -395,10 +572,19 @@ async def _serialize_recommendation(
                     if matched_entry is not None and matched_entry.current_value_inr is not None
                     else None
                 ),
+                "actual_valuation_status": (
+                    matched_entry.valuation_status if matched_entry is not None else "current"
+                ),
+                "active_sip_monthly_inr": (
+                    f"{matched_entry.active_sip_monthly_inr:.2f}"
+                    if matched_entry is not None
+                    else "0.00"
+                ),
                 "actual_txn_count": matched_entry.transaction_count if matched_entry else 0,
                 "rationale": it.rationale_json,
                 "risks": it.risks_json,
                 "alternatives": it.alternatives_json,
+                "evaluation": it.evaluation_json,
             }
         )
 
@@ -421,6 +607,16 @@ async def _serialize_recommendation(
                         current_saved_inr=(
                             goal_obj.current_saved_inr if goal_obj else Decimal("0.00")
                         ),
+                        expected_return_override_pct=(
+                            goal_obj.expected_return_pct if goal_obj else None
+                        ),
+                        target_amount_today_inr=(
+                            goal_obj.target_amount_today_inr if goal_obj else None
+                        ),
+                        inflation_rate_pct=(
+                            goal_obj.inflation_rate_pct if goal_obj else Decimal("6.00")
+                        ),
+                        target_date_obj=goal_obj.target_date if goal_obj else None,
                     )
                 )
                 continue
@@ -519,9 +715,14 @@ async def generate_portfolio_plan(
             target_amount_today_inr=g.target_amount_today_inr,
             inflation_rate_pct=g.inflation_rate_pct,
             target_date=g.target_date,
-            current_saved_inr=g.current_saved_inr,
+            current_saved_inr=(
+                g.current_saved_inr
+                + (actual_by_goal[g.id].current_corpus_inr if g.id in actual_by_goal else Decimal("0.00"))
+            ),
             current_monthly_sip_inr=(
-                actual_by_goal[g.id].total_invested_inr if g.id in actual_by_goal else Decimal("0.00")
+                actual_by_goal[g.id].monthly_contribution_inr
+                if g.id in actual_by_goal
+                else Decimal("0.00")
             ),
         )
         for g in goals_rows
@@ -578,16 +779,37 @@ async def generate_portfolio_plan(
     session.add(new_rec)
     await session.flush()
 
+    # Gather existing portfolio scheme codes so the scoring engine considers user's existing exposure
+    existing_holding_rows = (
+        await session.execute(
+            select(MutualFundScheme.amfi_scheme_code)
+            .join(PortfolioHolding, PortfolioHolding.scheme_id == MutualFundScheme.id)
+            .where(
+                PortfolioHolding.user_id == user.id,
+                PortfolioHolding.invested_amount_inr > Decimal("0"),
+            )
+        )
+    ).all()
+    existing_codes = frozenset(r[0] for r in existing_holding_rows if r[0])
+
     for line in draft.items:
-        primary, primary_metrics, alternatives = await _shortlist_schemes_for_category(
+        suit = UserSuitabilityContext(
+            horizon_bucket=line.horizon_bucket,
+            risk_category=risk_category,
+            existing_scheme_codes=existing_codes,
+        )
+        primary, primary_metrics, primary_eval, alternatives = await _shortlist_schemes_for_category(
             session,
             asset_class=line.asset_class,
             sebi_category=line.sebi_category,
             direct_only=direct_only,
+            suitability=suit,
         )
         enriched_rationale = list(line.rationale)
         if primary is not None:
-            enriched_rationale.insert(0, _build_data_backed_reason(primary, primary_metrics))
+            enriched_rationale.insert(
+                0, _build_data_backed_reason(primary, primary_metrics, primary_eval)
+            )
         session.add(
             RecommendationItem(
                 recommendation_id=new_rec.id,
@@ -604,6 +826,7 @@ async def generate_portfolio_plan(
                 rationale_json=enriched_rationale,
                 risks_json=line.risks,
                 alternatives_json=alternatives,
+                evaluation_json=primary_eval.to_dict() if primary_eval else None,
             )
         )
 

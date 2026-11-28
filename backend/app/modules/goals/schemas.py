@@ -25,6 +25,7 @@ class GoalCreateRequest(BaseModel):
     priority: GoalPriority = "important"
     horizon_override: GoalHorizon | None = None
     risk_override: str | None = Field(default=None, max_length=32)
+    expected_return_pct: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("30"))
 
 
 class GoalUpdateRequest(BaseModel):
@@ -37,6 +38,8 @@ class GoalUpdateRequest(BaseModel):
     monthly_contribution_capacity_inr: Decimal | None = Field(default=None, ge=Decimal("0"))
     priority: GoalPriority | None = None
     horizon_override: GoalHorizon | None = None
+    expected_return_pct: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("30"))
+    clear_expected_return: bool = False
     status: GoalStatus | None = None
 
 

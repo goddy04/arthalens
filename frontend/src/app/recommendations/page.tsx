@@ -2,21 +2,28 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Pencil,
   RefreshCw,
   Sparkles,
   Target,
   TrendingUp,
+  X,
 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import {
   ApiError,
   authApi,
+  goalsApi,
   plannerApi,
+  type FundEvaluationBreakdown,
   type GoalFeasibilityItem,
   type PortfolioRecommendationBundle,
   type UserPublic,
@@ -32,6 +39,14 @@ export default function RecommendationsPage() {
   const [activeGoalTab, setActiveGoalTab] = useState<string>("__first__");
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const reloadPlans = useCallback(async () => {
+    const list = await plannerApi.list();
+    setPlans(list);
+    if (list.length > 0) {
+      setSelectedId((prev) => (prev && list.some((p) => p.id === prev) ? prev : list[0].id));
+    }
+  }, []);
 
   useEffect(() => {
     async function load() {
@@ -51,7 +66,6 @@ export default function RecommendationsPage() {
 
   const current = plans.find((p) => p.id === selectedId) ?? plans[0] ?? null;
 
-  // Extract distinct goals present in this plan (user goals first, then Emergency Fund buffer)
   const goalNames = useMemo(() => {
     if (!current) return [];
     const seen = new Set<string>();
@@ -68,7 +82,6 @@ export default function RecommendationsPage() {
         names.push(item.goal_name);
       }
     }
-    // Sort so custom user goals appear before the Emergency Fund Build-Up tab
     return names.sort((a, b) => {
       const aEf = a.toLowerCase().includes("emergency fund") ? 1 : 0;
       const bEf = b.toLowerCase().includes("emergency fund") ? 1 : 0;
@@ -98,6 +111,19 @@ export default function RecommendationsPage() {
     }
   }
 
+  async function handleUpdateReturnAssumption(goalId: string, returnPct: string | null) {
+    setError(null);
+    try {
+      await goalsApi.update(goalId, {
+        expected_return_pct: returnPct ?? undefined,
+        clear_expected_return: returnPct === null,
+      });
+      await reloadPlans();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not update expected return.");
+    }
+  }
+
   if (!user) {
     return (
       <div className="flex min-h-screen items-center justify-center text-sm text-slate-500">
@@ -111,12 +137,11 @@ export default function RecommendationsPage() {
     feasibilityByGoal.set(gf.goal_name, gf);
   }
 
-  const visibleItems =
-    !current
-      ? []
-      : resolvedGoalTab === "__all__"
-        ? current.items
-        : current.items.filter((i) => i.goal_name === resolvedGoalTab);
+  const visibleItems = !current
+    ? []
+    : resolvedGoalTab === "__all__"
+      ? current.items
+      : current.items.filter((i) => i.goal_name === resolvedGoalTab);
 
   const visibleGoalTotalMonthly = visibleItems.reduce(
     (acc, it) => acc + Number(it.monthly_amount_inr || 0),
@@ -143,14 +168,14 @@ export default function RecommendationsPage() {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <div className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-0.5 text-xs font-medium text-amber-900 ring-1 ring-amber-200">
-            Hypothetical Model Proposal · Grounded in Live AMFI &amp; Historical NAV Data
+            Hypothetical Model Proposal · Live Corpus &amp; Recurring SIP Tracking
           </div>
           <h1 className="mt-2 text-2xl font-semibold text-slate-900">
             Personalized Investment Blueprint
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Each goal has its own dedicated fund shortlist and a realistic check comparing what you
-            must invest vs. what you&apos;re paying right now.
+            Tracks Current Corpus (market value), active Monthly Contributions (SIP schedules),
+            Required Monthly SIP, Monthly Gap, and Projected Corpus independently per goal.
           </p>
         </div>
 
@@ -218,7 +243,7 @@ export default function RecommendationsPage() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-semibold text-slate-900">
-                  Plan v{current.version_number} · Total Monthly Investable Surplus:{" "}
+                  Plan v{current.version_number} · Monthly Model Target:{" "}
                   <span className="text-emerald-800">
                     {formatINR(current.monthly_investable_inr, { masked: privacyMasked })}
                   </span>
@@ -269,7 +294,7 @@ export default function RecommendationsPage() {
                 const count = current.items.filter((i) => i.goal_name === gName).length;
                 const isSelected = resolvedGoalTab === gName;
                 const dotColor =
-                  !gf || gf.status === "on_track"
+                  !gf || gf.status === "achieved" || gf.status === "on_track"
                     ? "bg-emerald-500"
                     : gf.status === "partial_shortfall"
                       ? "bg-amber-500"
@@ -313,27 +338,31 @@ export default function RecommendationsPage() {
             </div>
           )}
 
-          {/* Selected Goal: Realistic Sufficiency Metric Panel ("Will This Be Enough?") */}
+          {/* Selected Goal: 5-Metric Corpus & Projection Dashboard */}
           {activeFeasibility && (
-            <GoalSufficiencyCard gf={activeFeasibility} privacyMasked={privacyMasked} />
+            <GoalCorpusCard
+              gf={activeFeasibility}
+              privacyMasked={privacyMasked}
+              onUpdateReturn={handleUpdateReturnAssumption}
+            />
           )}
 
-          {/* All Goals Mode: show compact feasibility cards for every goal */}
           {resolvedGoalTab === "__all__" &&
             current.goal_feasibility &&
             current.goal_feasibility.length > 0 && (
-              <div className="grid gap-4 md:grid-cols-2">
+              <div className="space-y-4">
                 {current.goal_feasibility.map((gf, idx) => (
-                  <GoalSufficiencyCard
+                  <GoalCorpusCard
                     key={gf.goal_id ?? idx}
                     gf={gf}
                     privacyMasked={privacyMasked}
+                    onUpdateReturn={handleUpdateReturnAssumption}
                   />
                 ))}
               </div>
             )}
 
-          {/* Goal-Specific Suggested Funds */}
+          {/* Goal-Specific Suggested Investments */}
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-base font-semibold text-slate-900">
@@ -342,21 +371,10 @@ export default function RecommendationsPage() {
                   : `Suggested Investments for "${resolvedGoalTab}" (${visibleItems.length})`}
               </h2>
               {resolvedGoalTab !== "__all__" && visibleGoalTotalMonthly > 0 && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-900 ring-1 ring-emerald-200">
-                    Required Goal SIP:{" "}
-                    {formatINR(visibleGoalTotalMonthly.toFixed(2), { masked: privacyMasked })} / mo
-                  </span>
-                  {activeFeasibility && (
-                    <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700">
-                      Paying Right Now:{" "}
-                      {formatINR(
-                        activeFeasibility.paying_now_monthly_inr ?? "0.00",
-                        { masked: privacyMasked },
-                      )}
-                    </span>
-                  )}
-                </div>
+                <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-900 ring-1 ring-emerald-200">
+                  Suggested Blueprint Split:{" "}
+                  {formatINR(visibleGoalTotalMonthly.toFixed(2), { masked: privacyMasked })} / mo
+                </span>
               )}
             </div>
 
@@ -365,11 +383,14 @@ export default function RecommendationsPage() {
               const goalItemsTotal = current.items
                 .filter((x) => x.goal_name === item.goal_name)
                 .reduce((acc, x) => acc + Number(x.monthly_amount_inr || 0), 0);
-              const shareRatio =
-                goalItemsTotal > 0 ? Number(item.monthly_amount_inr) / goalItemsTotal : 0;
-              const shareOfGoalPct = goalItemsTotal > 0 ? (shareRatio * 100).toFixed(0) : null;
+              const shareOfGoalPct =
+                goalItemsTotal > 0
+                  ? ((Number(item.monthly_amount_inr) / goalItemsTotal) * 100).toFixed(0)
+                  : null;
               const actualInvested = item.actual_invested_inr ?? "0.00";
-              const hasActual = Number(actualInvested) > 0;
+              const actualVal = item.actual_current_value_inr;
+              const activeSip = item.active_sip_monthly_inr ?? "0.00";
+
               return (
                 <div
                   key={item.id}
@@ -401,8 +422,7 @@ export default function RecommendationsPage() {
                           </Link>
                         ) : (
                           <span className="text-sm font-medium text-slate-700">
-                            Category: {item.sebi_category} (Sync AMFI catalog to shortlist a live
-                            fund)
+                            Category: {item.sebi_category}
                           </span>
                         )}
                       </div>
@@ -410,7 +430,7 @@ export default function RecommendationsPage() {
 
                     <div className="text-right">
                       <div className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
-                        Required to Attain Goal
+                        Suggested Allocation
                       </div>
                       <div className="font-mono text-lg font-semibold text-slate-900">
                         {formatINR(item.monthly_amount_inr, { masked: privacyMasked })} / mo
@@ -421,22 +441,29 @@ export default function RecommendationsPage() {
                           : `${item.allocation_pct}% of plan`}
                       </div>
                       {item.goal_id && (
-                        <div
-                          className={`mt-1.5 inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium ${
-                            hasActual
-                              ? "bg-emerald-50 text-emerald-900 ring-1 ring-emerald-200"
-                              : "bg-slate-100 text-slate-600"
-                          }`}
-                        >
-                          <span>Paying Right Now:</span>
-                          <span className="font-mono font-semibold">
-                            {formatINR(actualInvested, { masked: privacyMasked })}
+                        <div className="mt-2 flex flex-wrap justify-end gap-1.5 text-[11px]">
+                          <span
+                            className={`rounded-lg px-2 py-0.5 font-medium ${
+                              actualVal && Number(actualVal) > 0
+                                ? "bg-emerald-50 text-emerald-900 ring-1 ring-emerald-200"
+                                : "bg-slate-100 text-slate-600"
+                            }`}
+                          >
+                            Current Value:{" "}
+                            <strong className="font-mono">
+                              {actualVal !== null && actualVal !== undefined
+                                ? formatINR(actualVal, { masked: privacyMasked })
+                                : Number(actualInvested) > 0
+                                  ? "Unavailable"
+                                  : "₹0"}
+                            </strong>
                           </span>
-                          {item.actual_txn_count ? (
-                            <span className="text-[10px] opacity-75">
-                              ({item.actual_txn_count} txn{item.actual_txn_count > 1 ? "s" : ""})
-                            </span>
-                          ) : null}
+                          <span className="rounded-lg bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
+                            Active SIP:{" "}
+                            <strong className="font-mono">
+                              {formatINR(activeSip, { masked: privacyMasked })}/mo
+                            </strong>
+                          </span>
                         </div>
                       )}
                     </div>
@@ -444,7 +471,7 @@ export default function RecommendationsPage() {
 
                   {/* Real Historical Data Strip */}
                   {m && (
-                    <div className="mt-3 grid grid-cols-2 gap-2 rounded-xl border border-emerald-100 bg-emerald-50/40 p-3 text-xs sm:grid-cols-6">
+                    <div className="mt-3 grid grid-cols-2 gap-2 rounded-xl border border-emerald-100 bg-emerald-50/40 p-3 text-xs sm:grid-cols-7">
                       <div>
                         <div className="text-[11px] text-slate-500">Latest NAV</div>
                         <div className="font-mono font-semibold text-slate-900">
@@ -453,21 +480,9 @@ export default function RecommendationsPage() {
                         <div className="text-[10px] text-slate-400">{m.latest_nav_date ?? ""}</div>
                       </div>
                       <div>
-                        <div className="text-[11px] text-slate-500">1Y CAGR</div>
+                        <div className="text-[11px] text-slate-500">1Y / 3Y / 5Y CAGR</div>
                         <div className="font-mono font-semibold text-emerald-800">
-                          {m.cagr_1y ? `${m.cagr_1y}%` : "N/A"}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px] text-slate-500">3Y CAGR</div>
-                        <div className="font-mono font-semibold text-emerald-800">
-                          {m.cagr_3y ? `${m.cagr_3y}%` : "N/A"}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[11px] text-slate-500">5Y CAGR</div>
-                        <div className="font-mono font-semibold text-emerald-800">
-                          {m.cagr_5y ? `${m.cagr_5y}%` : "N/A"}
+                          {m.cagr_1y ?? "—"}% / {m.cagr_3y ?? "—"}% / {m.cagr_5y ?? "—"}%
                         </div>
                       </div>
                       <div>
@@ -477,13 +492,34 @@ export default function RecommendationsPage() {
                         </div>
                       </div>
                       <div>
+                        <div className="text-[11px] text-slate-500">3Y Sortino</div>
+                        <div className="font-mono font-semibold text-slate-900">
+                          {m.sortino_3y ?? "N/A"}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-500">3Y Std Dev</div>
+                        <div className="font-mono font-semibold text-slate-900">
+                          {m.std_dev_3y ? `${m.std_dev_3y}%` : "N/A"}
+                        </div>
+                      </div>
+                      <div>
                         <div className="text-[11px] text-slate-500">5Y Max Drawdown</div>
                         <div className="font-mono font-semibold text-rose-700">
                           {m.max_drawdown_5y ? `${m.max_drawdown_5y}%` : "N/A"}
                         </div>
                       </div>
+                      <div>
+                        <div className="text-[11px] text-slate-500">Expense Ratio</div>
+                        <div className="font-mono font-semibold text-slate-900">
+                          {m.expense_ratio_pct ? `${m.expense_ratio_pct}%` : "N/A"}
+                        </div>
+                      </div>
                     </div>
                   )}
+
+                  {/* Category-Specific Evaluation Score, Rolling Returns & Transparent Breakdown */}
+                  {item.evaluation && <FundEvaluationPanel ev={item.evaluation} />}
 
                   <div className="mt-4 grid gap-4 md:grid-cols-2">
                     <div className="rounded-xl bg-slate-50 p-3.5 text-xs">
@@ -520,7 +556,11 @@ export default function RecommendationsPage() {
                             className="text-emerald-700 hover:underline"
                           >
                             {alt.scheme_name}
-                            {alt.cagr_3y ? ` (3Y: ${alt.cagr_3y}%)` : ""}
+                            {alt.overall_score
+                              ? ` (Score: ${alt.overall_score}/100${alt.rolling_3y_median ? `, 3Y Med: ${alt.rolling_3y_median}%` : ""})`
+                              : alt.cagr_3y
+                                ? ` (3Y: ${alt.cagr_3y}%)`
+                                : ""}
                           </Link>
                         </span>
                       ))}
@@ -531,26 +571,24 @@ export default function RecommendationsPage() {
             })}
           </div>
 
-          {/* Other Investments (linked to this goal but outside Suggested Investments) */}
+          {/* Other Investments (linked to goal, outside Suggested Investments) */}
           {((resolvedGoalTab !== "__all__" && activeOtherInvestments.length > 0) ||
             (resolvedGoalTab === "__all__" && allOtherInvestments.length > 0)) && (
             <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-base font-semibold text-slate-900">
-                    Other Investments{" "}
-                    {resolvedGoalTab !== "__all__" ? `for "${resolvedGoalTab}"` : ""} (
-                    {resolvedGoalTab !== "__all__"
-                      ? activeOtherInvestments.length
-                      : allOtherInvestments.length}
-                    )
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    Actual portfolio investments linked to this goal outside the suggested list.
-                    They count toward your &quot;Paying Right Now&quot; total and goal progress
-                    without modifying the suggested blueprint.
-                  </p>
-                </div>
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  Other Investments{" "}
+                  {resolvedGoalTab !== "__all__" ? `for "${resolvedGoalTab}"` : ""} (
+                  {resolvedGoalTab !== "__all__"
+                    ? activeOtherInvestments.length
+                    : allOtherInvestments.length}
+                  )
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Goal-linked investments outside the suggested list. Their current market values
+                  and active SIPs contribute directly to Current Corpus, Monthly Contribution, and
+                  Goal Progress without altering the suggested blueprint.
+                </p>
               </div>
 
               <div className="space-y-2.5">
@@ -573,9 +611,15 @@ export default function RecommendationsPage() {
                           {oi.asset_type.replace("_", " ")}
                           {oi.category ? ` · ${oi.category}` : ""}
                         </span>
+                        {oi.valuation_status && oi.valuation_status !== "current" && (
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-900">
+                            {oi.valuation_status === "unavailable"
+                              ? "Market Value Unavailable"
+                              : "Outdated NAV"}
+                          </span>
+                        )}
                         <span className="text-xs text-slate-500">
-                          {oi.transaction_count} transaction
-                          {oi.transaction_count > 1 ? "s" : ""}
+                          {oi.transaction_count} txn{oi.transaction_count !== 1 ? "s" : ""}
                         </span>
                       </div>
                       <div className="mt-1.5 text-sm font-semibold text-slate-900">
@@ -592,21 +636,30 @@ export default function RecommendationsPage() {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-5 text-right">
+                    <div className="flex flex-wrap items-center gap-5 text-right">
                       <div>
-                        <div className="text-[11px] text-slate-500">Total Invested</div>
-                        <div className="font-mono text-base font-semibold text-slate-900">
+                        <div className="text-[11px] text-slate-500">Invested</div>
+                        <div className="font-mono text-sm font-semibold text-slate-700">
                           {formatINR(oi.invested_amount_inr, { masked: privacyMasked })}
                         </div>
                       </div>
                       <div>
                         <div className="text-[11px] text-slate-500">Current Value</div>
-                        <div className="font-mono text-base font-semibold text-emerald-800">
-                          {oi.current_value_inr
+                        <div className="font-mono text-sm font-semibold text-emerald-800">
+                          {oi.current_value_inr !== null
                             ? formatINR(oi.current_value_inr, { masked: privacyMasked })
-                            : "—"}
+                            : "Unavailable"}
                         </div>
                       </div>
+                      {Number(oi.active_sip_monthly_inr ?? 0) > 0 && (
+                        <div>
+                          <div className="text-[11px] text-slate-500">Active SIP</div>
+                          <div className="font-mono text-sm font-semibold text-sky-800">
+                            {formatINR(oi.active_sip_monthly_inr ?? "0", { masked: privacyMasked })}
+                            /mo
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -621,30 +674,61 @@ export default function RecommendationsPage() {
   );
 }
 
-function GoalSufficiencyCard({
+function GoalCorpusCard({
   gf,
   privacyMasked,
+  onUpdateReturn,
 }: {
   gf: GoalFeasibilityItem;
   privacyMasked: boolean;
+  onUpdateReturn: (goalId: string, returnPct: string | null) => Promise<void>;
 }) {
-  const pct = Math.min(100, Math.max(0, Number(gf.achievement_pct)));
-  const isEnough = gf.is_enough ?? gf.status === "on_track";
-  const payingNow = gf.paying_now_monthly_inr ?? "0.00";
-  const extraNeeded = Number(gf.extra_monthly_sip_needed_inr || 0);
+  const [editingReturn, setEditingReturn] = useState(false);
+  const [returnInput, setReturnInput] = useState(gf.assumed_return_pct);
+  const [savingReturn, setSavingReturn] = useState(false);
+  const [showBreakdown, setShowBreakdown] = useState(false);
+
+  const currentCorpus = gf.current_corpus_inr ?? "0.00";
+  const totalInvested = gf.total_invested_inr ?? "0.00";
+  const monthlyContrib = gf.monthly_contribution_inr ?? gf.paying_now_monthly_inr ?? "0.00";
+  const reqSip = gf.required_monthly_sip_inr ?? "0.00";
+  const monthlyGap = Number(gf.monthly_gap_inr ?? Number(reqSip) - Number(monthlyContrib));
+  const gapStatus =
+    gf.monthly_gap_status ??
+    (gf.is_goal_achieved
+      ? "achieved"
+      : monthlyGap > 50
+        ? "shortfall"
+        : monthlyGap < -50
+          ? "surplus"
+          : "on_target");
+  const progressPct = Number(gf.goal_progress_pct ?? gf.achievement_pct ?? 0);
+  const barWidth = Math.min(100, Math.max(0, progressPct));
+  const isAchieved = Boolean(gf.is_goal_achieved || gf.status === "achieved");
+  const isPositiveStatus = isAchieved || gf.status === "on_track";
+  const projDelta = Number(gf.projected_vs_target_delta_inr ?? 0);
+  const corpusGain = Number(currentCorpus) - Number(totalInvested);
+
+  async function saveReturn(val: string | null) {
+    if (!gf.goal_id) return;
+    setSavingReturn(true);
+    await onUpdateReturn(gf.goal_id, val);
+    setSavingReturn(false);
+    setEditingReturn(false);
+  }
 
   return (
     <div
       className={`rounded-2xl border p-5 shadow-xs ${
-        isEnough
-          ? "border-emerald-200 bg-emerald-50/25"
+        isPositiveStatus
+          ? "border-emerald-200 bg-emerald-50/20"
           : gf.status === "partial_shortfall"
-            ? "border-amber-200 bg-amber-50/25"
-            : "border-rose-200 bg-rose-50/25"
+            ? "border-amber-200 bg-amber-50/20"
+            : "border-rose-200 bg-rose-50/20"
       }`}
     >
-      {/* Clear Verdict Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Header Row */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-base font-semibold text-slate-900">{gf.goal_name}</h3>
@@ -652,106 +736,468 @@ function GoalSufficiencyCard({
               {gf.horizon_bucket}-term · {gf.months_remaining} months ({gf.target_date})
             </span>
           </div>
-          <p className="mt-0.5 text-xs text-slate-600">
-            Realistic return assumed for this goal&apos;s asset mix:{" "}
-            <strong>~{gf.assumed_return_pct}% p.a.</strong>
-          </p>
+
+          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-600">
+            <span>Target (inflation-adjusted):</span>
+            <strong className="font-mono text-slate-900">
+              {formatINR(gf.inflation_adjusted_target_inr, { masked: privacyMasked })}
+            </strong>
+            <span>·</span>
+            {editingReturn && gf.goal_id ? (
+              <span className="inline-flex items-center gap-1">
+                <span>Assumed Return:</span>
+                <input
+                  type="number"
+                  min="0"
+                  max="30"
+                  step="0.5"
+                  value={returnInput}
+                  onChange={(e) => setReturnInput(e.target.value)}
+                  className="w-16 rounded-md border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-xs"
+                />
+                <span>% p.a.</span>
+                <button
+                  type="button"
+                  disabled={savingReturn}
+                  onClick={() => void saveReturn(returnInput)}
+                  className="rounded bg-emerald-700 p-0.5 text-white hover:bg-emerald-800"
+                  title="Save return assumption"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingReturn(false)}
+                  className="rounded bg-slate-200 p-0.5 text-slate-700"
+                  title="Cancel"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+                {gf.expected_return_source === "user_custom" && (
+                  <button
+                    type="button"
+                    disabled={savingReturn}
+                    onClick={() => void saveReturn(null)}
+                    className="ml-1 text-[11px] text-slate-500 underline"
+                  >
+                    Reset
+                  </button>
+                )}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1">
+                <span>
+                  Expected Return:{" "}
+                  <strong className="font-mono text-slate-900">{gf.assumed_return_pct}% p.a.</strong>
+                  {gf.expected_return_source === "user_custom" ? " (custom)" : " (est.)"}
+                </span>
+                {gf.goal_id && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReturnInput(gf.assumed_return_pct);
+                      setEditingReturn(true);
+                    }}
+                    className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100/70"
+                    title="Modify expected annual return assumption"
+                  >
+                    <Pencil className="h-3 w-3" /> Edit
+                  </button>
+                )}
+              </span>
+            )}
+          </div>
         </div>
 
         <span
           className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
-            isEnough
-              ? "bg-emerald-100 text-emerald-900"
-              : gf.status === "partial_shortfall"
-                ? "bg-amber-100 text-amber-950"
-                : "bg-rose-100 text-rose-900"
+            isAchieved
+              ? "bg-emerald-700 text-white"
+              : gf.status === "on_track"
+                ? "bg-emerald-100 text-emerald-900"
+                : gf.status === "partial_shortfall"
+                  ? "bg-amber-100 text-amber-950"
+                  : "bg-rose-100 text-rose-900"
           }`}
         >
-          {isEnough ? (
+          {isAchieved ? (
             <>
-              <CheckCircle2 className="h-4 w-4" /> Enough — On Track ({gf.achievement_pct}%)
+              <CheckCircle2 className="h-4 w-4" /> Goal Achieved ({progressPct.toFixed(1)}%)
+            </>
+          ) : gf.status === "on_track" ? (
+            <>
+              <CheckCircle2 className="h-4 w-4" /> On Track ({progressPct.toFixed(1)}% accumulated)
             </>
           ) : (
             <>
-              <AlertTriangle className="h-4 w-4" /> Not Enough Yet ({gf.achievement_pct}% Funded)
+              <AlertTriangle className="h-4 w-4" /> Shortfall ({progressPct.toFixed(1)}% accumulated)
             </>
           )}
         </span>
       </div>
 
-      {/* Progress Bar */}
-      <div className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-white ring-1 ring-slate-200/70">
-        <div
-          className={`h-full rounded-full transition-all ${
-            isEnough
-              ? "bg-emerald-600"
-              : gf.status === "partial_shortfall"
-                ? "bg-amber-500"
-                : "bg-rose-500"
-          }`}
-          style={{ width: `${pct}%` }}
-        />
+      {/* Valuation Freshness / Unavailable Market Data Warning */}
+      {gf.valuation_warning && (
+        <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+          <span>{gf.valuation_warning}</span>
+        </div>
+      )}
+
+      {/* Goal Progress Bar (strictly Current Corpus / Target) */}
+      <div className="mt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-medium text-slate-700">
+            Goal Progress (Current Corpus ÷ Target)
+          </span>
+          <span className="font-mono font-semibold text-slate-900">
+            {formatINR(currentCorpus, { masked: privacyMasked })} /{" "}
+            {formatINR(gf.inflation_adjusted_target_inr, { masked: privacyMasked })} (
+            {progressPct.toFixed(2)}%)
+          </span>
+        </div>
+        <div className="mt-1.5 h-2.5 w-full overflow-hidden rounded-full bg-white ring-1 ring-slate-200/80">
+          <div
+            className={`h-full rounded-full transition-all ${
+              isPositiveStatus
+                ? "bg-emerald-600"
+                : gf.status === "partial_shortfall"
+                  ? "bg-amber-500"
+                  : "bg-rose-500"
+            }`}
+            style={{ width: `${barWidth}%` }}
+          />
+        </div>
       </div>
 
-      {/* 4-Column Realistic Comparison Strip */}
-      <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      {/* 5 Independent Metrics Strip */}
+      <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        {/* 1. Current Corpus */}
         <div className="rounded-xl bg-white p-3.5 ring-1 ring-slate-200/80">
-          <div className="text-[11px] font-medium text-slate-500">Required to Attain Goal</div>
+          <div className="text-[11px] font-medium text-slate-500">Current Corpus</div>
           <div className="mt-1 font-mono text-base font-semibold text-slate-900">
-            {formatINR(gf.required_monthly_sip_inr, { masked: privacyMasked })} / mo
+            {formatINR(currentCorpus, { masked: privacyMasked })}
           </div>
           <div className="mt-0.5 text-[11px] text-slate-500">
-            Target: {formatINR(gf.inflation_adjusted_target_inr, { masked: privacyMasked })}
+            Invested: {formatINR(totalInvested, { masked: privacyMasked })}
+            {Number(totalInvested) > 0 && gf.valuation_status !== "unavailable" ? (
+              <span
+                className={`ml-1 font-medium ${
+                  corpusGain >= 0 ? "text-emerald-700" : "text-rose-700"
+                }`}
+              >
+                ({corpusGain >= 0 ? "+" : ""}
+                {formatINR(corpusGain.toFixed(2), { masked: privacyMasked })})
+              </span>
+            ) : null}
           </div>
         </div>
 
+        {/* 2. Monthly Contribution (Active Recurring SIPs) */}
         <div className="rounded-xl bg-white p-3.5 ring-1 ring-slate-200/80">
-          <div className="text-[11px] font-medium text-slate-500">Paying Right Now</div>
+          <div className="text-[11px] font-medium text-slate-500">Monthly Contribution</div>
           <div className="mt-1 font-mono text-base font-semibold text-emerald-800">
-            {formatINR(payingNow, { masked: privacyMasked })}
+            {formatINR(monthlyContrib, { masked: privacyMasked })} / mo
           </div>
           <div className="mt-0.5 text-[11px] text-slate-500">
-            {gf.goal_id
-              ? Number(payingNow) > 0
-                ? "From actual goal-linked transactions"
-                : "Link transactions in Portfolio"
-              : `Suggested buffer: ${formatINR(gf.allocated_monthly_sip_inr, { masked: privacyMasked })}/mo`}
+            {gf.active_sips_count ? (
+              `${gf.active_sips_count} active recurring SIP${gf.active_sips_count > 1 ? "s" : ""}`
+            ) : (
+              <Link href="/portfolio" className="text-emerald-700 hover:underline">
+                Set recurring SIP →
+              </Link>
+            )}
           </div>
         </div>
 
+        {/* 3. Required Monthly SIP */}
+        <div className="rounded-xl bg-white p-3.5 ring-1 ring-slate-200/80">
+          <div className="text-[11px] font-medium text-slate-500">Required Monthly SIP</div>
+          <div className="mt-1 font-mono text-base font-semibold text-slate-900">
+            {isAchieved
+              ? "₹0 (Achieved)"
+              : `${formatINR(reqSip, { masked: privacyMasked })} / mo`}
+          </div>
+          <div className="mt-0.5 text-[11px] text-slate-500">
+            At {gf.assumed_return_pct}% p.a. compounding
+          </div>
+        </div>
+
+        {/* 4. Monthly Gap (Required - Actual) */}
         <div className="rounded-xl bg-white p-3.5 ring-1 ring-slate-200/80">
           <div className="text-[11px] font-medium text-slate-500">Monthly Gap</div>
           <div
             className={`mt-1 font-mono text-base font-semibold ${
-              extraNeeded <= 0 ? "text-emerald-700" : "text-rose-700"
+              gapStatus === "shortfall"
+                ? "text-rose-700"
+                : gapStatus === "surplus"
+                  ? "text-sky-700"
+                  : "text-emerald-700"
             }`}
           >
-            {extraNeeded <= 0
-              ? "₹0 (Covered)"
-              : `+${formatINR(gf.extra_monthly_sip_needed_inr, { masked: privacyMasked })} / mo`}
+            {gapStatus === "achieved"
+              ? "Achieved"
+              : gapStatus === "surplus"
+                ? `-${formatINR(Math.abs(monthlyGap).toFixed(2), { masked: privacyMasked })} / mo`
+                : gapStatus === "on_target"
+                  ? "₹0 (On Target)"
+                  : `+${formatINR(monthlyGap.toFixed(2), { masked: privacyMasked })} / mo`}
           </div>
           <div className="mt-0.5 text-[11px] text-slate-500">
-            {extraNeeded <= 0 ? "No extra SIP needed" : "Extra monthly SIP needed"}
+            {gapStatus === "achieved"
+              ? "Goal already funded"
+              : gapStatus === "surplus"
+                ? "Contributing above required"
+                : gapStatus === "on_target"
+                  ? "Matches required SIP"
+                  : "Extra monthly SIP needed"}
           </div>
         </div>
 
+        {/* 5. Projected Corpus (Estimate) */}
         <div className="rounded-xl bg-white p-3.5 ring-1 ring-slate-200/80">
-          <div className="text-[11px] font-medium text-slate-500">Projected Corpus at Target</div>
+          <div className="text-[11px] font-medium text-slate-500">Projected Corpus (Est.)</div>
           <div className="mt-1 font-mono text-base font-semibold text-slate-900">
             {formatINR(gf.projected_corpus_inr, { masked: privacyMasked })}
           </div>
-          <div className="mt-0.5 text-[11px] text-slate-500">
-            {Number(gf.shortfall_inr) > 0
-              ? `Shortfall: ${formatINR(gf.shortfall_inr, { masked: privacyMasked })}`
-              : "Meets or exceeds target"}
+          <div
+            className={`mt-0.5 text-[11px] font-medium ${
+              projDelta >= 0 ? "text-emerald-700" : "text-rose-700"
+            }`}
+          >
+            {projDelta >= 0
+              ? `Above target by ${formatINR(projDelta.toFixed(2), { masked: privacyMasked })}`
+              : `Below target by ${formatINR(Math.abs(projDelta).toFixed(2), { masked: privacyMasked })}`}
           </div>
         </div>
       </div>
 
-      {/* Plain-English Verdict & Action Plan */}
+      {/* Action Plan + Expandable Projection Formula Breakdown */}
       <div className="mt-3 rounded-xl bg-white/90 p-3 text-xs leading-relaxed text-slate-700 ring-1 ring-slate-200/70">
-        {gf.action_plan}
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <p className="flex-1">{gf.action_plan}</p>
+          <button
+            type="button"
+            onClick={() => setShowBreakdown((v) => !v)}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+          >
+            {showBreakdown ? (
+              <>
+                Hide Breakdown <ChevronUp className="h-3.5 w-3.5" />
+              </>
+            ) : (
+              <>
+                Projection Details <ChevronDown className="h-3.5 w-3.5" />
+              </>
+            )}
+          </button>
+        </div>
+
+        {showBreakdown && (
+          <div className="mt-3 grid gap-2 border-t border-slate-200 pt-2.5 text-[11px] text-slate-600 sm:grid-cols-3">
+            <div>
+              <span className="text-slate-500">FV of Existing Corpus:</span>{" "}
+              <strong className="font-mono text-slate-900">
+                {formatINR(gf.projected_corpus_from_existing_inr ?? "0.00", {
+                  masked: privacyMasked,
+                })}
+              </strong>
+            </div>
+            <div>
+              <span className="text-slate-500">FV of Future Active SIPs:</span>{" "}
+              <strong className="font-mono text-slate-900">
+                {formatINR(gf.projected_corpus_from_sips_inr ?? "0.00", {
+                  masked: privacyMasked,
+                })}
+              </strong>
+            </div>
+            <div className="text-slate-500">
+              Projections are mathematical estimates at {gf.assumed_return_pct}% p.a., not
+              guaranteed returns.
+            </div>
+          </div>
+        )}
       </div>
+    </div>
+  );
+}
+
+function FundEvaluationPanel({ ev }: { ev: FundEvaluationBreakdown }) {
+  const [expanded, setExpanded] = useState(false);
+  const r1 = ev.rolling_summary?.rolling_1y;
+  const r3 = ev.rolling_summary?.rolling_3y;
+  const r5 = ev.rolling_summary?.rolling_5y;
+
+  return (
+    <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded-lg bg-slate-900 px-2.5 py-1 font-mono text-xs font-semibold text-white">
+            Score {ev.overall_score}/100
+          </span>
+          <span className="rounded-lg bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-900">
+            Rank #{ev.category_rank} of {ev.peer_count} peers
+          </span>
+          <span className="text-slate-600">{ev.category_model_label}</span>
+          <span
+            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
+              ev.data_sufficiency === "high"
+                ? "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200"
+                : ev.data_sufficiency === "moderate"
+                  ? "bg-sky-50 text-sky-800 ring-1 ring-sky-200"
+                  : "bg-amber-50 text-amber-900 ring-1 ring-amber-200"
+            }`}
+          >
+            Data: {ev.data_sufficiency} ({ev.history_years}y)
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+        >
+          {expanded ? (
+            <>
+              Hide Score Breakdown <ChevronUp className="h-3.5 w-3.5" />
+            </>
+          ) : (
+            <>
+              Score &amp; Rolling Breakdown <ChevronDown className="h-3.5 w-3.5" />
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* Rolling Return Consistency Highlight Strip */}
+      {(r1 || r3 || r5) && (
+        <div className="mt-2.5 grid gap-2 sm:grid-cols-3">
+          {[
+            { label: "1Y Rolling", data: r1 },
+            { label: "3Y Rolling", data: r3 },
+            { label: "5Y Rolling", data: r5 },
+          ].map(({ label, data }) => (
+            <div key={label} className="rounded-lg bg-white p-2.5 ring-1 ring-slate-200/80">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700">
+                <span>{label}</span>
+                <span className="font-normal text-slate-400">
+                  {data ? `${data.window_count} windows` : "Insufficient history"}
+                </span>
+              </div>
+              {data ? (
+                <div className="mt-1 space-y-0.5 text-[11px] text-slate-600">
+                  <div>
+                    Median <strong className="font-mono text-slate-900">{data.median_pct}%</strong>{" "}
+                    · Avg <span className="font-mono">{data.avg_pct}%</span>
+                  </div>
+                  <div>
+                    Range:{" "}
+                    <span className="font-mono text-rose-700">{data.worst_pct}%</span> to{" "}
+                    <span className="font-mono text-emerald-700">{data.best_pct}%</span>
+                  </div>
+                  <div>
+                    Positive: <strong className="font-mono">{data.positive_pct}%</strong>
+                    {data.benchmark_beat_pct ? (
+                      <>
+                        {" "}
+                        · Beat Bench:{" "}
+                        <strong className="font-mono text-emerald-800">
+                          {data.benchmark_beat_pct}%
+                        </strong>
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-1 text-[11px] text-slate-400">
+                  Unavailable ({ev.history_years}y NAV history)
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {ev.data_limitation_note && (
+        <div className="mt-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900 ring-1 ring-amber-200">
+          <strong>Data Coverage Note:</strong> {ev.data_limitation_note}
+        </div>
+      )}
+
+      {expanded && (
+        <div className="mt-3 space-y-3 border-t border-slate-200 pt-3">
+          {/* Strengths & Weaknesses */}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <div className="font-semibold text-emerald-900">Major Strengths</div>
+              <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-slate-700">
+                {ev.strengths.map((s, i) => (
+                  <li key={i}>{s}</li>
+                ))}
+              </ul>
+            </div>
+            <div>
+              <div className="font-semibold text-amber-900">Potential Weaknesses</div>
+              {ev.weaknesses.length > 0 ? (
+                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-slate-700">
+                  {ev.weaknesses.map((w, i) => (
+                    <li key={i}>{w}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-1 text-[11px] text-slate-500">
+                  No major quantitative weaknesses detected relative to category peers.
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Per-Metric Score Contribution Table */}
+          <div className="overflow-x-auto rounded-lg bg-white ring-1 ring-slate-200">
+            <table className="w-full text-left text-[11px]">
+              <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                <tr>
+                  <th className="px-2.5 py-1.5">Metric</th>
+                  <th className="px-2.5 py-1.5 text-right">Value</th>
+                  <th className="px-2.5 py-1.5 text-right">Weight</th>
+                  <th className="px-2.5 py-1.5 text-right">Peer Score</th>
+                  <th className="px-2.5 py-1.5 text-right">Contribution</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {ev.metric_contributions.map((mc) => (
+                  <tr key={mc.metric}>
+                    <td className="px-2.5 py-1.5 font-medium text-slate-800">{mc.label}</td>
+                    <td className="px-2.5 py-1.5 text-right font-mono text-slate-700">
+                      {mc.raw_value !== null ? `${mc.raw_value}${mc.unit}` : "Unavailable"}
+                    </td>
+                    <td className="px-2.5 py-1.5 text-right font-mono text-slate-500">
+                      {mc.weight_pct}%
+                    </td>
+                    <td className="px-2.5 py-1.5 text-right font-mono text-slate-800">
+                      {mc.normalized_score !== null ? `${mc.normalized_score}/100` : "—"}
+                    </td>
+                    <td className="px-2.5 py-1.5 text-right font-mono font-semibold text-emerald-800">
+                      {mc.weighted_contribution !== null ? `+${mc.weighted_contribution}` : "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
+            <span>
+              Benchmark: <strong>{ev.benchmark_name ?? "Category Peers"}</strong> · Source:{" "}
+              {ev.data_source}
+            </span>
+            <span>
+              History since {ev.history_start_date ?? "N/A"} · Updated {ev.as_of_date ?? "N/A"} ·
+              Weight Coverage {ev.weight_coverage_pct}%
+            </span>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

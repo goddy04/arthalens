@@ -317,10 +317,18 @@ class SipCreateRequest(BaseModel):
     day_of_month: int = Field(default=5, ge=1, le=28)
     frequency: Literal["monthly", "weekly", "quarterly"] = "monthly"
     start_date: date
+    end_date: date | None = None
 
 
 class SipStatusUpdateRequest(BaseModel):
-    status: Literal["active", "paused", "cancelled"]
+    status: Literal["active", "paused", "cancelled"] | None = None
+    amount_inr: Decimal | None = Field(default=None, gt=Decimal("0"))
+    day_of_month: int | None = Field(default=None, ge=1, le=28)
+    frequency: Literal["monthly", "weekly", "quarterly"] | None = None
+    end_date: date | None = None
+    clear_end_date: bool = False
+    goal_id: UUID | None = None
+    clear_goal: bool = False
 
 
 class WatchlistCreateRequest(BaseModel):
@@ -881,13 +889,22 @@ async def delete_transaction(
     return _envelope({"deleted": True})
 
 
+def _sip_monthly_equivalent(amount_inr: Decimal, frequency: str) -> Decimal:
+    if frequency == "weekly":
+        return (amount_inr * Decimal("52") / Decimal("12")).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+    if frequency == "quarterly":
+        return (amount_inr / Decimal("3")).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+    return amount_inr.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+
+
 @router.get("/{portfolio_id}/sips")
 async def list_sips(portfolio_id: UUID, user: CurrentUser, session: DbSession) -> dict[str, Any]:
     portfolio = await _get_owned_portfolio(session, user.id, portfolio_id)
     rows = (
         await session.execute(
-            select(SipInvestment, MutualFundScheme)
+            select(SipInvestment, MutualFundScheme, FinancialGoal)
             .join(MutualFundScheme, SipInvestment.scheme_id == MutualFundScheme.id)
+            .outerjoin(FinancialGoal, SipInvestment.goal_id == FinancialGoal.id)
             .where(SipInvestment.portfolio_id == portfolio.id)
             .order_by(SipInvestment.created_at.desc())
         )
@@ -898,13 +915,17 @@ async def list_sips(portfolio_id: UUID, user: CurrentUser, session: DbSession) -
                 "id": str(sip.id),
                 "scheme_code": s.amfi_scheme_code,
                 "scheme_name": s.scheme_name,
+                "goal_id": str(sip.goal_id) if sip.goal_id else None,
+                "goal_name": g.name if g else None,
                 "amount_inr": f"{sip.amount_inr:.2f}",
+                "monthly_equivalent_inr": f"{_sip_monthly_equivalent(sip.amount_inr, sip.frequency):.2f}",
                 "day_of_month": sip.day_of_month,
                 "frequency": sip.frequency,
                 "start_date": sip.start_date.isoformat(),
+                "end_date": sip.end_date.isoformat() if sip.end_date else None,
                 "status": sip.status,
             }
-            for sip, s in rows
+            for sip, s, g in rows
         ]
     )
 
@@ -919,6 +940,7 @@ async def create_sip(
     session: DbSession,
 ) -> dict[str, Any]:
     portfolio = await _get_owned_portfolio(session, user.id, portfolio_id)
+    linked_goal = await _validate_owned_goal(session, user.id, payload.goal_id)
     scheme = (
         await session.execute(
             select(MutualFundScheme).where(
@@ -933,17 +955,26 @@ async def create_sip(
         user_id=user.id,
         portfolio_id=portfolio.id,
         scheme_id=scheme.id,
-        goal_id=payload.goal_id,
+        goal_id=linked_goal.id if linked_goal else None,
         amount_inr=payload.amount_inr,
         day_of_month=payload.day_of_month,
         frequency=payload.frequency,
         start_date=payload.start_date,
+        end_date=payload.end_date,
         status="active",
     )
     session.add(sip)
     await session.commit()
     await session.refresh(sip)
-    return _envelope({"id": str(sip.id), "status": sip.status})
+    return _envelope(
+        {
+            "id": str(sip.id),
+            "goal_id": str(sip.goal_id) if sip.goal_id else None,
+            "amount_inr": f"{sip.amount_inr:.2f}",
+            "frequency": sip.frequency,
+            "status": sip.status,
+        }
+    )
 
 
 @router.patch("/{portfolio_id}/sips/{sip_id}", dependencies=[CsrfProtected])
@@ -966,9 +997,37 @@ async def update_sip_status(
     ).scalar_one_or_none()
     if sip is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="SIP plan not found.")
-    sip.status = payload.status
+
+    if payload.status is not None:
+        sip.status = payload.status
+    if payload.amount_inr is not None:
+        sip.amount_inr = payload.amount_inr
+    if payload.day_of_month is not None:
+        sip.day_of_month = payload.day_of_month
+    if payload.frequency is not None:
+        sip.frequency = payload.frequency
+    if payload.clear_end_date:
+        sip.end_date = None
+    elif payload.end_date is not None:
+        sip.end_date = payload.end_date
+    if payload.clear_goal:
+        sip.goal_id = None
+    elif payload.goal_id is not None:
+        linked_goal = await _validate_owned_goal(session, user.id, payload.goal_id)
+        sip.goal_id = linked_goal.id if linked_goal else None
+
     await session.commit()
-    return _envelope({"id": str(sip.id), "status": sip.status})
+    await session.refresh(sip)
+    return _envelope(
+        {
+            "id": str(sip.id),
+            "goal_id": str(sip.goal_id) if sip.goal_id else None,
+            "amount_inr": f"{sip.amount_inr:.2f}",
+            "frequency": sip.frequency,
+            "end_date": sip.end_date.isoformat() if sip.end_date else None,
+            "status": sip.status,
+        }
+    )
 
 
 # Watchlists (isolated from actual holdings!)

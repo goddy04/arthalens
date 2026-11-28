@@ -9,12 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.database import Base, build_engine, get_db_session
 from app.main import app
 from app.modules.ai_manager import models as _ai_models  # noqa: F401
+from app.modules.ai_manager.knowledge import match_financial_knowledge
 from app.modules.ai_manager.privacy import (
     apply_privacy_mode_to_context,
     is_safe_public_url,
     scrub_pii_text,
 )
-from app.modules.ai_manager.tools import parse_what_if_sip
+from app.modules.ai_manager.tools import parse_goal_target_query, parse_what_if_sip
 from app.modules.auth import models as _auth_models  # noqa: F401
 from app.modules.goals import models as _goals_models  # noqa: F401
 from app.modules.market_data import models as _md_models  # noqa: F401
@@ -54,6 +55,18 @@ def test_what_if_sip_parser_computes_exact_decimal_scenarios() -> None:
     assert sim["years"] == 10
     assert sim["horizon_bucket"] == "long"
     assert float(sim["moderate_fv_inr"]) > float(sim["total_invested_inr"])
+
+
+def test_goal_target_parser_and_indian_finance_knowledge_matching() -> None:
+    goal_sim = parse_goal_target_query("I want to save ₹5 lakh in 3 years. What horizon rules apply?")
+    assert goal_sim is not None
+    assert goal_sim["horizon_bucket"] == "short"
+    assert float(goal_sim["inflation_adjusted_target_inr"]) > 500000
+    assert "moderate" in goal_sim["scenarios"]
+
+    tax_topics = match_financial_knowledge("Explain STCG and LTCG mutual fund tax rules")
+    assert len(tax_topics) >= 1
+    assert tax_topics[0].id == "capital_gains_tax"
 
 
 @pytest.mark.integration

@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.core.config import get_settings
+from app.modules.ai_manager.knowledge import match_financial_knowledge
 from app.modules.ai_manager.models import (
     AIConversation,
     AIMessage,
@@ -29,7 +30,7 @@ from app.modules.ai_manager.privacy import (
 from app.modules.ai_manager.providers import generate_grounded_reply
 from app.modules.ai_manager.tools import gather_verified_user_context
 from app.modules.auth.dependencies import CsrfProtected, CurrentUser, DbSession
-from app.modules.market_data.models import MutualFundScheme
+from app.modules.market_data.models import MFMetricsCache, MutualFundScheme
 from app.modules.portfolio.models import Portfolio, PortfolioHolding, TaxLot
 from app.modules.profile.models import UserProfile
 from app.modules.stock_intelligence.models import CorporateAnnouncement, Stock
@@ -308,19 +309,45 @@ async def generate_research_report(
 
     # 1. Ground first in our own verified PostgreSQL official data (AMFI / NSE / Stocks)
     if payload.entity_type == "mutual_fund" and payload.entity_ref:
+        ref = payload.entity_ref.strip()
         scheme = (
             await session.execute(
                 select(MutualFundScheme).where(
-                    MutualFundScheme.amfi_scheme_code == payload.entity_ref.strip()
-                )
+                    (MutualFundScheme.amfi_scheme_code == ref)
+                    | (
+                        MutualFundScheme.scheme_name.ilike(f"%{ref}%")
+                        & (MutualFundScheme.plan_type == "direct")
+                        & (MutualFundScheme.option_type == "growth")
+                    )
+                ).limit(1)
             )
         ).scalar_one_or_none()
         if scheme:
+            metrics = (
+                await session.execute(
+                    select(MFMetricsCache).where(MFMetricsCache.scheme_id == scheme.id)
+                )
+            ).scalar_one_or_none()
+            perf_txt = ""
+            if metrics:
+                bits = [
+                    f"{lbl} {val:.2f}%"
+                    for lbl, val in (
+                        ("1Y CAGR", metrics.cagr_1y),
+                        ("3Y CAGR", metrics.cagr_3y),
+                        ("5Y CAGR", metrics.cagr_5y),
+                        ("5Y Max Drawdown", metrics.max_drawdown_5y),
+                    )
+                    if val is not None
+                ]
+                if bits:
+                    perf_txt = f" Historical metrics: {', '.join(bits)}."
             verified_facts.append(
                 {
                     "fact": (
-                        f"{scheme.scheme_name} ({scheme.plan_type.title()} {scheme.option_type}) "
-                        f"latest official AMFI NAV is ₹{scheme.latest_nav} as of {scheme.latest_nav_date}."
+                        f"{scheme.scheme_name} ({scheme.plan_type.title()} {scheme.option_type}, "
+                        f"Category: {scheme.sebi_sub_category or 'Mutual Fund'}, Tax: {scheme.tax_category}) "
+                        f"— latest official AMFI NAV is ₹{scheme.latest_nav} as of {scheme.latest_nav_date}.{perf_txt}"
                     ),
                     "source": "AMFI India Official Daily NAV",
                     "url": "https://portal.amfiindia.com/spages/NAVAll.txt",
@@ -334,6 +361,26 @@ async def generate_research_report(
                     "excerpt_summary": f"Official AMFI NAV record for scheme {scheme.amfi_scheme_code}.",
                 }
             )
+
+    # Ground topic & fund queries in verified Indian regulatory / SEBI / Income Tax knowledge
+    kb_matches = match_financial_knowledge(f"{payload.query_topic} {payload.entity_ref or ''}", limit=2)
+    for topic_item in kb_matches:
+        for pt in topic_item.key_points[:3]:
+            verified_facts.append(
+                {
+                    "fact": pt.replace("**", ""),
+                    "source": topic_item.source_name,
+                    "url": topic_item.source_url,
+                }
+            )
+        sources_to_save.append(
+            {
+                "source_url": topic_item.source_url,
+                "source_domain": urlparse(topic_item.source_url).hostname or "sebi.gov.in",
+                "source_tier": "official_filing",
+                "excerpt_summary": topic_item.title,
+            }
+        )
 
     if payload.entity_type == "stock" and payload.entity_ref:
         sym = payload.entity_ref.strip().upper()

@@ -570,8 +570,7 @@ def build_personalized_portfolio_plan(
             risk_category=risk_category,
             tax_slab_pct=tax_slab_pct,
         )
-        slots = _consolidate_slots_for_amount(raw_slots, goal_monthly)
-        blended_rate = _blended_moderate_rate(slots)
+        blended_rate = _blended_moderate_rate(raw_slots)
 
         feas = _evaluate_goal_feasibility(
             goal=g,
@@ -585,15 +584,24 @@ def build_personalized_portfolio_plan(
             if feas["status"] != "on_track":
                 guidance.append(feas["action_plan"])
 
+        # Size suggested funds to the Required-to-Attain-Goal SIP when a goal target exists
+        fund_basis_monthly = (
+            Decimal(feas["required_monthly_sip_inr"])
+            if feas is not None and Decimal(feas["required_monthly_sip_inr"]) > Decimal("0")
+            else goal_monthly
+        )
+        slots = _consolidate_slots_for_amount(raw_slots, fund_basis_monthly)
+
         goal_context_note = (
             f"Aligned to '{g.name}' ({g.horizon_bucket}-term, {feas['months_remaining']} months, "
-            f"target ₹{Decimal(feas['inflation_adjusted_target_inr']):,.0f} by {g.target_date.strftime('%b %Y')})."
+            f"target ₹{Decimal(feas['inflation_adjusted_target_inr']):,.0f} by {g.target_date.strftime('%b %Y')}, "
+            f"required SIP ₹{fund_basis_monthly:,.0f}/mo)."
             if feas and g.target_date
             else f"Aligned to '{g.name}' ({g.horizon_bucket}-term horizon, {risk_category.replace('_', ' ')} risk profile)."
         )
 
         for asset_class, sebi_cat, slot_pct, rat, risks in slots:
-            item_monthly = (goal_monthly * (slot_pct / Decimal("100"))).quantize(
+            item_monthly = (fund_basis_monthly * (slot_pct / Decimal("100"))).quantize(
                 TWO_DP, rounding=ROUND_HALF_UP
             )
             if item_monthly < Decimal("100"):

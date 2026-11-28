@@ -334,18 +334,41 @@ export default function RecommendationsPage() {
                   : `Suggested Direct Growth Funds for "${resolvedGoalTab}" (${visibleItems.length})`}
               </h2>
               {resolvedGoalTab !== "__all__" && visibleGoalTotalMonthly > 0 && (
-                <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-900 ring-1 ring-emerald-200">
-                  Goal Monthly Split:{" "}
-                  {formatINR(visibleGoalTotalMonthly.toFixed(2), { masked: privacyMasked })} / mo
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-900 ring-1 ring-emerald-200">
+                    Required Goal SIP:{" "}
+                    {formatINR(visibleGoalTotalMonthly.toFixed(2), { masked: privacyMasked })} / mo
+                  </span>
+                  {activeFeasibility && (
+                    <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700">
+                      Paying Now:{" "}
+                      {formatINR(
+                        activeFeasibility.paying_now_monthly_inr ??
+                          activeFeasibility.allocated_monthly_sip_inr,
+                        { masked: privacyMasked },
+                      )}{" "}
+                      / mo
+                    </span>
+                  )}
+                </div>
               )}
             </div>
 
             {visibleItems.map((item) => {
               const m = item.candidate_metrics;
-              const shareOfGoal =
-                resolvedGoalTab !== "__all__" && visibleGoalTotalMonthly > 0
-                  ? ((Number(item.monthly_amount_inr) / visibleGoalTotalMonthly) * 100).toFixed(0)
+              const goalItemsTotal = current.items
+                .filter((x) => x.goal_name === item.goal_name)
+                .reduce((acc, x) => acc + Number(x.monthly_amount_inr || 0), 0);
+              const shareRatio =
+                goalItemsTotal > 0 ? Number(item.monthly_amount_inr) / goalItemsTotal : 0;
+              const shareOfGoalPct = goalItemsTotal > 0 ? (shareRatio * 100).toFixed(0) : null;
+              const itemFeas = feasibilityByGoal.get(item.goal_name);
+              const goalPayingNow = itemFeas
+                ? Number(itemFeas.paying_now_monthly_inr ?? itemFeas.allocated_monthly_sip_inr)
+                : null;
+              const itemPayingNow =
+                goalPayingNow !== null && shareRatio > 0
+                  ? (goalPayingNow * shareRatio).toFixed(2)
                   : null;
               return (
                 <div
@@ -386,14 +409,25 @@ export default function RecommendationsPage() {
                     </div>
 
                     <div className="text-right">
+                      <div className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                        Required to Attain Goal
+                      </div>
                       <div className="font-mono text-lg font-semibold text-slate-900">
                         {formatINR(item.monthly_amount_inr, { masked: privacyMasked })} / mo
                       </div>
                       <div className="text-xs text-slate-500">
-                        {shareOfGoal
-                          ? `${shareOfGoal}% of this goal (${item.allocation_pct}% of total plan)`
+                        {shareOfGoalPct
+                          ? `${shareOfGoalPct}% of ${item.goal_name}`
                           : `${item.allocation_pct}% of plan`}
                       </div>
+                      {itemPayingNow !== null && (
+                        <div className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">
+                          <span>Paying Right Now:</span>
+                          <span className="font-mono font-semibold text-emerald-800">
+                            {formatINR(itemPayingNow, { masked: privacyMasked })}/mo
+                          </span>
+                        </div>
+                      )}
                     </div>
                   </div>
 

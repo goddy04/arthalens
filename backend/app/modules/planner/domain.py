@@ -300,11 +300,7 @@ def _evaluate_goal_feasibility(
         annual_return_pct=blended_rate_pct,
         months=months,
     )
-    paying_now_monthly = (
-        goal.current_monthly_sip_inr
-        if goal.current_monthly_sip_inr > Decimal("0")
-        else allocated_monthly
-    )
+    paying_now_monthly = goal.current_monthly_sip_inr
     fv_existing = future_value_lumpsum(
         principal_inr=goal.current_saved_inr,
         annual_return_pct=blended_rate_pct,

@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 
 from app.modules.auth.dependencies import CsrfProtected, CurrentUser, DbSession, write_audit_log
+from app.modules.goals.models import FinancialGoal
 from app.modules.market_data.amfi import classify_nav_freshness
 from app.modules.market_data.models import MutualFundScheme
 from app.modules.portfolio.domain import (
@@ -259,6 +260,7 @@ class PortfolioCreateRequest(BaseModel):
 
 class TransactionCreateRequest(BaseModel):
     scheme_code: str = Field(min_length=1, max_length=24)
+    goal_id: UUID | None = None
     txn_type: Literal["buy", "sell", "sip", "switch_in", "switch_out", "dividend_reinvest"] = "sip"
     txn_date: date
     gross_amount_inr: Decimal | None = Field(default=None, gt=Decimal("0"))
@@ -271,6 +273,8 @@ class TransactionCreateRequest(BaseModel):
 
 
 class TransactionUpdateRequest(BaseModel):
+    goal_id: UUID | None = None
+    clear_goal: bool = False
     txn_type: Literal["buy", "sell", "sip", "switch_in", "switch_out", "dividend_reinvest"] | None = None
     txn_date: date | None = None
     gross_amount_inr: Decimal | None = Field(default=None, gt=Decimal("0"))
@@ -279,6 +283,26 @@ class TransactionUpdateRequest(BaseModel):
     clear_units: bool = False
     charges_inr: Decimal | None = Field(default=None, ge=Decimal("0"))
     notes: str | None = Field(default=None, max_length=300)
+
+
+async def _validate_owned_goal(
+    session: DbSession, user_id: UUID, goal_id: UUID | None
+) -> FinancialGoal | None:
+    if goal_id is None:
+        return None
+    goal = (
+        await session.execute(
+            select(FinancialGoal).where(
+                FinancialGoal.id == goal_id, FinancialGoal.user_id == user_id
+            )
+        )
+    ).scalar_one_or_none()
+    if goal is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Selected financial goal not found.",
+        )
+    return goal
 
 
 class HoldingValuationUpdateRequest(BaseModel):
@@ -493,8 +517,9 @@ async def list_transactions(
     portfolio = await _get_owned_portfolio(session, user.id, portfolio_id)
     rows = (
         await session.execute(
-            select(PortfolioTransaction, MutualFundScheme)
+            select(PortfolioTransaction, MutualFundScheme, FinancialGoal)
             .join(MutualFundScheme, PortfolioTransaction.scheme_id == MutualFundScheme.id)
+            .outerjoin(FinancialGoal, PortfolioTransaction.goal_id == FinancialGoal.id)
             .where(PortfolioTransaction.portfolio_id == portfolio.id)
             .order_by(PortfolioTransaction.txn_date.desc(), PortfolioTransaction.created_at.desc())
         )
@@ -505,6 +530,8 @@ async def list_transactions(
                 "id": str(t.id),
                 "scheme_code": s.amfi_scheme_code,
                 "scheme_name": s.scheme_name,
+                "goal_id": str(t.goal_id) if t.goal_id else None,
+                "goal_name": g.name if g else None,
                 "txn_type": t.txn_type,
                 "txn_date": t.txn_date.isoformat(),
                 "units": f"{t.units:.4f}" if t.units is not None else None,
@@ -514,7 +541,7 @@ async def list_transactions(
                 "entry_source": t.entry_source,
                 "notes": t.notes,
             }
-            for t, s in rows
+            for t, s, g in rows
         ]
     )
 
@@ -532,6 +559,7 @@ async def add_transaction(
     session: DbSession,
 ) -> dict[str, Any]:
     portfolio = await _get_owned_portfolio(session, user.id, portfolio_id)
+    linked_goal = await _validate_owned_goal(session, user.id, payload.goal_id)
 
     scheme_res = await session.execute(
         select(MutualFundScheme).where(
@@ -585,6 +613,7 @@ async def add_transaction(
     txn = PortfolioTransaction(
         user_id=user.id,
         portfolio_id=portfolio.id,
+        goal_id=linked_goal.id if linked_goal else None,
         asset_type="mutual_fund",
         scheme_id=scheme.id,
         txn_type=payload.txn_type,
@@ -621,7 +650,11 @@ async def add_transaction(
         entity_type="portfolio_transaction",
         entity_id=str(txn.id),
         user_id=user.id,
-        metadata={"scheme_code": scheme.amfi_scheme_code, "txn_type": txn.txn_type},
+        metadata={
+            "scheme_code": scheme.amfi_scheme_code,
+            "txn_type": txn.txn_type,
+            "goal_id": str(txn.goal_id) if txn.goal_id else None,
+        },
         ip_address=request.client.host if request.client else None,
     )
     await session.commit()
@@ -629,6 +662,7 @@ async def add_transaction(
         {
             "id": str(txn.id),
             "scheme_code": scheme.amfi_scheme_code,
+            "goal_id": str(txn.goal_id) if txn.goal_id else None,
             "gross_amount_inr": f"{gross_amount:.2f}",
         }
     )
@@ -655,6 +689,12 @@ async def update_transaction(
     txn = res.scalar_one_or_none()
     if txn is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Transaction not found.")
+
+    if payload.clear_goal:
+        txn.goal_id = None
+    elif payload.goal_id is not None:
+        linked_goal = await _validate_owned_goal(session, user.id, payload.goal_id)
+        txn.goal_id = linked_goal.id if linked_goal else None
 
     if payload.txn_type is not None:
         txn.txn_type = payload.txn_type
@@ -711,14 +751,21 @@ async def update_transaction(
         entity_type="portfolio_transaction",
         entity_id=str(txn.id),
         user_id=user.id,
-        metadata={"scheme_code": scheme.amfi_scheme_code, "txn_type": txn.txn_type},
+        metadata={
+            "scheme_code": scheme.amfi_scheme_code,
+            "txn_type": txn.txn_type,
+            "goal_id": str(txn.goal_id) if txn.goal_id else None,
+        },
         ip_address=request.client.host if request.client else None,
     )
     await session.commit()
+    goal_obj = await _validate_owned_goal(session, user.id, txn.goal_id) if txn.goal_id else None
     return _envelope(
         {
             "id": str(txn.id),
             "scheme_code": scheme.amfi_scheme_code,
+            "goal_id": str(txn.goal_id) if txn.goal_id else None,
+            "goal_name": goal_obj.name if goal_obj else None,
             "txn_type": txn.txn_type,
             "txn_date": txn.txn_date.isoformat(),
             "units": f"{txn.units:.4f}" if txn.units is not None else None,

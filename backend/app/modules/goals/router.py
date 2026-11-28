@@ -11,6 +11,7 @@ from app.modules.auth.dependencies import CsrfProtected, CurrentUser, DbSession
 from app.modules.goals.domain import classify_horizon, compute_goal_projection, months_between
 from app.modules.goals.models import FinancialGoal
 from app.modules.goals.schemas import GoalCreateRequest, GoalSimulateRequest, GoalUpdateRequest
+from app.modules.planner.goal_tracking import GoalActualInvestments, aggregate_goal_transactions
 
 router = APIRouter(prefix="/goals", tags=["goals"])
 
@@ -19,7 +20,10 @@ def _envelope(data: Any) -> dict[str, Any]:
     return {"data": data, "meta": {"timestamp": datetime.now(UTC).isoformat()}}
 
 
-def _serialize_goal(goal: FinancialGoal) -> dict[str, Any]:
+def _serialize_goal(
+    goal: FinancialGoal,
+    actual: GoalActualInvestments | None = None,
+) -> dict[str, Any]:
     proj = compute_goal_projection(
         target_amount_today_inr=goal.target_amount_today_inr,
         inflation_rate_pct=goal.inflation_rate_pct,
@@ -28,6 +32,7 @@ def _serialize_goal(goal: FinancialGoal) -> dict[str, Any]:
         target_date=goal.target_date,
         horizon_override=goal.horizon_bucket if goal.horizon_overridden else None,
     )
+    paying_now = actual.total_invested_inr if actual is not None else 0
     return {
         "id": str(goal.id),
         "name": goal.name,
@@ -41,6 +46,13 @@ def _serialize_goal(goal: FinancialGoal) -> dict[str, Any]:
         "months_remaining": proj.months_remaining,
         "current_saved_inr": f"{goal.current_saved_inr:.2f}",
         "monthly_contribution_capacity_inr": f"{goal.monthly_contribution_capacity_inr:.2f}",
+        "paying_right_now_inr": f"{paying_now:.2f}",
+        "actual_current_value_inr": (
+            f"{actual.total_current_value_inr:.2f}"
+            if actual is not None and actual.total_current_value_inr is not None
+            else None
+        ),
+        "linked_investments_count": len(actual.entries) if actual is not None else 0,
         "priority": goal.priority,
         "status": goal.status,
         "inflation_adjusted_target_inr": f"{proj.inflation_adjusted_target_inr:.2f}",
@@ -65,7 +77,8 @@ async def list_goals(user: CurrentUser, session: DbSession) -> dict[str, Any]:
         .where(FinancialGoal.user_id == user.id)
         .order_by(FinancialGoal.target_date.asc())
     )
-    return _envelope([_serialize_goal(g) for g in res.scalars().all()])
+    actual_by_goal = await aggregate_goal_transactions(session, user_id=user.id)
+    return _envelope([_serialize_goal(g, actual_by_goal.get(g.id)) for g in res.scalars().all()])
 
 
 @router.post("", status_code=status.HTTP_201_CREATED, dependencies=[CsrfProtected])
@@ -104,7 +117,8 @@ async def get_goal(goal_id: UUID, user: CurrentUser, session: DbSession) -> dict
     goal = res.scalar_one_or_none()
     if goal is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Goal not found.")
-    return _envelope(_serialize_goal(goal))
+    actual_by_goal = await aggregate_goal_transactions(session, user_id=user.id)
+    return _envelope(_serialize_goal(goal, actual_by_goal.get(goal.id)))
 
 
 @router.patch("/{goal_id}", dependencies=[CsrfProtected])
@@ -134,7 +148,8 @@ async def update_goal(
 
     await session.commit()
     await session.refresh(goal)
-    return _envelope(_serialize_goal(goal))
+    actual_by_goal = await aggregate_goal_transactions(session, user_id=user.id)
+    return _envelope(_serialize_goal(goal, actual_by_goal.get(goal.id)))
 
 
 @router.delete("/{goal_id}", dependencies=[CsrfProtected])

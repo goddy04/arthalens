@@ -16,12 +16,17 @@ from app.modules.market_data.mfapi import ensure_scheme_nav_history
 from app.modules.market_data.models import MFMetricsCache, MutualFundScheme
 from app.modules.mf_intelligence.analytics import compute_all_mf_metrics
 from app.modules.planner.domain import GoalInput, build_personalized_portfolio_plan
+from app.modules.planner.goal_tracking import (
+    GoalInvestmentEntry,
+    aggregate_goal_transactions,
+    overlay_live_actuals_on_feasibility,
+    split_suggested_and_other_investments,
+)
 from app.modules.planner.models import (
     PortfolioRecommendation,
     RecommendationHistory,
     RecommendationItem,
 )
-from app.modules.portfolio.models import SipInvestment
 from app.modules.profile.domain import (
     HIGH_INTEREST_DEBT_THRESHOLD_PCT,
     evaluate_financial_readiness,
@@ -316,7 +321,29 @@ async def _serialize_recommendation(
             metrics_map[m.scheme_id] = m
 
     raw_proj = dict(rec.projections_json or {})
-    goal_feasibility = raw_proj.pop("goal_feasibility", [])
+    stored_feasibility = list(raw_proj.pop("goal_feasibility", []))
+
+    # Dynamically compute live actuals from user's real goal-linked portfolio transactions
+    actual_by_goal = await aggregate_goal_transactions(session, user_id=rec.user_id)
+    user_goals = (
+        await session.execute(select(FinancialGoal).where(FinancialGoal.user_id == rec.user_id))
+    ).scalars().all()
+    goals_map: dict[UUID, FinancialGoal] = {g.id: g for g in user_goals}
+
+    # Build per-goal suggested scheme code sets so transactions split cleanly into Suggested vs Other
+    suggested_codes_by_goal: dict[UUID, set[str]] = {}
+    for it in items:
+        if it.goal_id is not None and it.candidate_scheme_code:
+            suggested_codes_by_goal.setdefault(it.goal_id, set()).add(it.candidate_scheme_code)
+
+    matched_by_goal: dict[UUID, dict[str, GoalInvestmentEntry]] = {}
+    other_inv_by_goal: dict[UUID, list[dict[str, Any]]] = {}
+    for gid in set(suggested_codes_by_goal.keys()) | set(actual_by_goal.keys()):
+        matched, others = split_suggested_and_other_investments(
+            actual_by_goal.get(gid), suggested_codes_by_goal.get(gid, set())
+        )
+        matched_by_goal[gid] = dict(matched)
+        other_inv_by_goal[gid] = others
 
     items_out: list[dict[str, Any]] = []
     for it in items:
@@ -337,6 +364,14 @@ async def _serialize_recommendation(
             if s is not None
             else None
         )
+
+        # Pop from working copy so the same scheme's transactions are never counted twice
+        matched_entry: GoalInvestmentEntry | None = None
+        if it.goal_id is not None and it.candidate_scheme_code:
+            matched_entry = matched_by_goal.get(it.goal_id, {}).pop(
+                it.candidate_scheme_code, None
+            )
+
         items_out.append(
             {
                 "id": str(it.id),
@@ -350,11 +385,48 @@ async def _serialize_recommendation(
                 "candidate_metrics": candidate_metrics,
                 "allocation_pct": f"{it.allocation_pct:.2f}",
                 "monthly_amount_inr": f"{it.monthly_amount_inr:.2f}",
+                "actual_invested_inr": (
+                    f"{matched_entry.invested_amount_inr:.2f}"
+                    if matched_entry is not None
+                    else "0.00"
+                ),
+                "actual_current_value_inr": (
+                    f"{matched_entry.current_value_inr:.2f}"
+                    if matched_entry is not None and matched_entry.current_value_inr is not None
+                    else None
+                ),
+                "actual_txn_count": matched_entry.transaction_count if matched_entry else 0,
                 "rationale": it.rationale_json,
                 "risks": it.risks_json,
                 "alternatives": it.alternatives_json,
             }
         )
+
+    # Overlay live actuals + Other Investments onto every goal feasibility card
+    live_feasibility: list[dict[str, Any]] = []
+    for gf in stored_feasibility:
+        raw_gid = gf.get("goal_id")
+        if raw_gid:
+            try:
+                gid = UUID(str(raw_gid))
+            except ValueError:
+                gid = None
+            if gid is not None:
+                goal_obj = goals_map.get(gid)
+                live_feasibility.append(
+                    overlay_live_actuals_on_feasibility(
+                        feasibility=gf,
+                        actual=actual_by_goal.get(gid),
+                        other_investments=other_inv_by_goal.get(gid, []),
+                        current_saved_inr=(
+                            goal_obj.current_saved_inr if goal_obj else Decimal("0.00")
+                        ),
+                    )
+                )
+                continue
+        entry_copy = dict(gf)
+        entry_copy.setdefault("other_investments", [])
+        live_feasibility.append(entry_copy)
 
     return {
         "id": str(rec.id),
@@ -366,7 +438,7 @@ async def _serialize_recommendation(
         "monthly_investable_inr": f"{rec.monthly_investable_inr:.2f}",
         "target_asset_allocation": rec.target_asset_allocation,
         "projections": raw_proj,
-        "goal_feasibility": goal_feasibility,
+        "goal_feasibility": live_feasibility,
         "guidance_notes": rec.guidance_notes,
         "items": items_out,
         "created_at": rec.created_at.isoformat(),
@@ -435,17 +507,7 @@ async def generate_portfolio_plan(
         )
     ).scalars().all()
 
-    active_sips = (
-        await session.execute(
-            select(SipInvestment).where(
-                SipInvestment.user_id == user.id, SipInvestment.status == "active"
-            )
-        )
-    ).scalars().all()
-    sip_by_goal: dict[UUID, Decimal] = {}
-    for s_row in active_sips:
-        if s_row.goal_id is not None:
-            sip_by_goal[s_row.goal_id] = sip_by_goal.get(s_row.goal_id, Decimal("0")) + s_row.amount_inr
+    actual_by_goal = await aggregate_goal_transactions(session, user_id=user.id)
 
     goal_inputs = [
         GoalInput(
@@ -459,7 +521,7 @@ async def generate_portfolio_plan(
             target_date=g.target_date,
             current_saved_inr=g.current_saved_inr,
             current_monthly_sip_inr=(
-                sip_by_goal.get(g.id, Decimal("0")) or g.monthly_contribution_capacity_inr
+                actual_by_goal[g.id].total_invested_inr if g.id in actual_by_goal else Decimal("0.00")
             ),
         )
         for g in goals_rows

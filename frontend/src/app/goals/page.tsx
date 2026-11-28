@@ -550,18 +550,32 @@ export default function GoalsPage() {
                       {formatINR(goal.inflation_adjusted_target_inr, { masked: privacyMasked })}
                     </div>
                   </div>
-                  <div className="rounded-xl bg-slate-50 p-3">
-                    <div className="text-xs text-slate-500">Already Saved</div>
-                    <div className="mt-0.5 text-sm font-semibold text-slate-900">
-                      {formatINR(goal.current_saved_inr, { masked: privacyMasked })}
+                  <div className="rounded-xl bg-emerald-50/70 p-3 ring-1 ring-emerald-200/70">
+                    <div className="text-xs font-medium text-emerald-900">
+                      Paying Right Now (Actual)
+                    </div>
+                    <div className="mt-0.5 text-sm font-semibold text-emerald-800">
+                      {formatINR(goal.paying_right_now_inr ?? "0.00", {
+                        masked: privacyMasked,
+                      })}
+                    </div>
+                    <div className="text-[10px] text-emerald-700/80">
+                      {goal.linked_investments_count
+                        ? `From ${goal.linked_investments_count} linked investment${goal.linked_investments_count > 1 ? "s" : ""}`
+                        : "Link transactions in Portfolio"}
                     </div>
                   </div>
                   <div className="rounded-xl bg-slate-50 p-3">
-                    <div className="text-xs text-slate-500">Your Planned Monthly SIP</div>
+                    <div className="text-xs text-slate-500">Already Saved / Planned</div>
                     <div className="mt-0.5 text-sm font-semibold text-slate-900">
+                      {formatINR(goal.current_saved_inr, { masked: privacyMasked })}
+                    </div>
+                    <div className="text-[10px] text-slate-500">
+                      Planned capacity:{" "}
                       {formatINR(goal.monthly_contribution_capacity_inr, {
                         masked: privacyMasked,
                       })}
+                      /mo
                     </div>
                   </div>
                 </div>

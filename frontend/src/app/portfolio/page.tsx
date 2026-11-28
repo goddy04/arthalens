@@ -9,6 +9,8 @@ import { FreshnessBadge } from "@/components/FreshnessBadge";
 import {
   ApiError,
   authApi,
+  type FinancialGoalItem,
+  goalsApi,
   portfolioApi,
   type PortfolioHoldingItem,
   type PortfolioSummaryBundle,
@@ -28,14 +30,16 @@ export default function PortfolioPage() {
   const [txns, setTxns] = useState<PortfolioTransactionItem[]>([]);
   const [sips, setSips] = useState<SipPlanItem[]>([]);
   const [watchlist, setWatchlist] = useState<WatchlistEntry[]>([]);
+  const [goals, setGoals] = useState<FinancialGoalItem[]>([]);
   const [tab, setTab] = useState<"holdings" | "transactions" | "sips" | "watchlist">("holdings");
 
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // Manual Transaction Form (Amount-First, optional Units & NAV, optional Current Value)
+  // Manual Transaction Form (Amount-First, optional Units & NAV, optional Current Value, optional Goal)
   const [schemeCode, setSchemeCode] = useState("122639");
+  const [selectedGoalId, setSelectedGoalId] = useState("");
   const [txnType, setTxnType] = useState<"buy" | "sip" | "sell">("sip");
   const [txnDate, setTxnDate] = useState("2026-01-05");
   const [grossAmount, setGrossAmount] = useState("");
@@ -51,6 +55,7 @@ export default function PortfolioPage() {
 
   // Inline Transaction Ledger Editor
   const [editingTxnId, setEditingTxnId] = useState<string | null>(null);
+  const [editTxnGoalId, setEditTxnGoalId] = useState("");
   const [editTxnType, setEditTxnType] = useState<"buy" | "sip" | "sell">("sip");
   const [editTxnDate, setEditTxnDate] = useState("");
   const [editTxnAmount, setEditTxnAmount] = useState("");
@@ -85,8 +90,13 @@ export default function PortfolioPage() {
   useEffect(() => {
     async function init() {
       try {
-        const [me, list] = await Promise.all([authApi.me(), portfolioApi.list()]);
+        const [me, list, goalList] = await Promise.all([
+          authApi.me(),
+          portfolioApi.list(),
+          goalsApi.list(),
+        ]);
         setUser(me);
+        setGoals(goalList);
         const pid = list[0].id;
         setPortfolioId(pid);
         await refreshPortfolio(pid);
@@ -106,6 +116,7 @@ export default function PortfolioPage() {
     try {
       const payload: Parameters<typeof portfolioApi.addTransaction>[1] = {
         scheme_code: schemeCode.trim(),
+        goal_id: selectedGoalId || null,
         txn_type: txnType,
         txn_date: txnDate,
         notes: notes.trim() || undefined,
@@ -127,7 +138,7 @@ export default function PortfolioPage() {
       setUnits("");
       setPrice("");
       setNotes("");
-      setFeedback("Transaction recorded and portfolio totals + XIRR recomputed.");
+      setFeedback("Transaction recorded, portfolio totals recomputed, and linked goal updated.");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not record transaction.");
     } finally {
@@ -171,6 +182,7 @@ export default function PortfolioPage() {
 
   function startEditTxn(t: PortfolioTransactionItem) {
     setEditingTxnId(t.id);
+    setEditTxnGoalId(t.goal_id ?? "");
     setEditTxnType(
       t.txn_type === "buy" || t.txn_type === "sell" || t.txn_type === "sip" ? t.txn_type : "buy",
     );
@@ -195,6 +207,12 @@ export default function PortfolioPage() {
         txn_date: editTxnDate,
         notes: editTxnNotes,
       };
+      if (editTxnGoalId) {
+        payload.goal_id = editTxnGoalId;
+        payload.clear_goal = false;
+      } else {
+        payload.clear_goal = true;
+      }
       if (editTxnTrackUnits && editTxnUnits.trim() && editTxnPrice.trim()) {
         payload.units = editTxnUnits.trim();
         payload.price_per_unit = editTxnPrice.trim();
@@ -206,7 +224,7 @@ export default function PortfolioPage() {
       await portfolioApi.updateTransaction(portfolioId, txnId, payload);
       setEditingTxnId(null);
       await refreshPortfolio(portfolioId);
-      setFeedback("Transaction updated and holdings + XIRR recalculated.");
+      setFeedback("Transaction updated and holdings, XIRR, and linked goal totals recalculated.");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not update transaction.");
     } finally {
@@ -574,6 +592,23 @@ export default function PortfolioPage() {
                 className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700">
+                Which financial goal is this investment for?
+              </label>
+              <select
+                value={selectedGoalId}
+                onChange={(e) => setSelectedGoalId(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                <option value="">Not linked to any specific goal</option>
+                {goals.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name} ({g.horizon_bucket}-term)
+                  </option>
+                ))}
+              </select>
+            </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block text-xs text-slate-600">Type</label>
@@ -705,6 +740,23 @@ export default function PortfolioPage() {
                         <div className="font-semibold text-slate-900">
                           Editing: {t.scheme_name} ({t.scheme_code})
                         </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-700">
+                            Which financial goal is this investment for?
+                          </label>
+                          <select
+                            value={editTxnGoalId}
+                            onChange={(e) => setEditTxnGoalId(e.target.value)}
+                            className="mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                          >
+                            <option value="">Not linked to any specific goal</option>
+                            {goals.map((g) => (
+                              <option key={g.id} value={g.id}>
+                                {g.name} ({g.horizon_bucket}-term)
+                              </option>
+                            ))}
+                          </select>
+                        </div>
                         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                           <div>
                             <label className="block text-[11px] text-slate-600">Type</label>
@@ -815,9 +867,14 @@ export default function PortfolioPage() {
                       className="flex items-center justify-between rounded-xl border border-slate-200 p-3 text-xs"
                     >
                       <div>
-                        <div className="font-semibold text-slate-900">
+                        <div className="flex flex-wrap items-center gap-1.5 font-semibold text-slate-900">
                           <span className="uppercase text-emerald-700">{t.txn_type}</span> ·{" "}
-                          {t.scheme_name}
+                          <span>{t.scheme_name}</span>
+                          {t.goal_name && (
+                            <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-medium text-sky-800 ring-1 ring-sky-200">
+                              Goal: {t.goal_name}
+                            </span>
+                          )}
                         </div>
                         <div className="mt-0.5 text-slate-600">
                           {t.txn_date} ·{" "}

@@ -54,6 +54,7 @@ class PortfolioTransaction(Base):
         CheckConstraint("price_per_unit IS NULL OR price_per_unit >= 0", name="ck_txn_price_non_neg"),
         CheckConstraint("gross_amount_inr > 0", name="ck_txn_amount_non_neg"),
         Index("ix_portfolio_txns_portfolio_date", "portfolio_id", "txn_date"),
+        Index("ix_portfolio_txns_user_goal", "user_id", "goal_id"),
         UniqueConstraint("portfolio_id", "external_ref_hash", name="uq_portfolio_txn_idempotency"),
     )
 
@@ -63,6 +64,9 @@ class PortfolioTransaction(Base):
     )
     portfolio_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("portfolios.id", ondelete="CASCADE"), nullable=False
+    )
+    goal_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("financial_goals.id", ondelete="SET NULL"), nullable=True
     )
     asset_type: Mapped[str] = mapped_column(
         String(20), nullable=False, default="mutual_fund"

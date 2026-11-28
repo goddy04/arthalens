@@ -126,6 +126,14 @@ export default function RecommendationsPage() {
   const activeFeasibility =
     resolvedGoalTab !== "__all__" ? (feasibilityByGoal.get(resolvedGoalTab) ?? null) : null;
 
+  const activeOtherInvestments = activeFeasibility?.other_investments ?? [];
+  const allOtherInvestments =
+    resolvedGoalTab === "__all__"
+      ? (current?.goal_feasibility ?? []).flatMap((gf) =>
+          (gf.other_investments ?? []).map((oi) => ({ ...oi, goal_name: gf.goal_name })),
+        )
+      : [];
+
   return (
     <AppShell
       user={user}
@@ -330,8 +338,8 @@ export default function RecommendationsPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-base font-semibold text-slate-900">
                 {resolvedGoalTab === "__all__"
-                  ? `All Shortlisted Direct Growth Funds (${visibleItems.length})`
-                  : `Suggested Direct Growth Funds for "${resolvedGoalTab}" (${visibleItems.length})`}
+                  ? `Suggested Investments (${visibleItems.length})`
+                  : `Suggested Investments for "${resolvedGoalTab}" (${visibleItems.length})`}
               </h2>
               {resolvedGoalTab !== "__all__" && visibleGoalTotalMonthly > 0 && (
                 <div className="flex flex-wrap items-center gap-2">
@@ -341,13 +349,11 @@ export default function RecommendationsPage() {
                   </span>
                   {activeFeasibility && (
                     <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700">
-                      Paying Now:{" "}
+                      Paying Right Now:{" "}
                       {formatINR(
-                        activeFeasibility.paying_now_monthly_inr ??
-                          activeFeasibility.allocated_monthly_sip_inr,
+                        activeFeasibility.paying_now_monthly_inr ?? "0.00",
                         { masked: privacyMasked },
-                      )}{" "}
-                      / mo
+                      )}
                     </span>
                   )}
                 </div>
@@ -362,14 +368,8 @@ export default function RecommendationsPage() {
               const shareRatio =
                 goalItemsTotal > 0 ? Number(item.monthly_amount_inr) / goalItemsTotal : 0;
               const shareOfGoalPct = goalItemsTotal > 0 ? (shareRatio * 100).toFixed(0) : null;
-              const itemFeas = feasibilityByGoal.get(item.goal_name);
-              const goalPayingNow = itemFeas
-                ? Number(itemFeas.paying_now_monthly_inr ?? itemFeas.allocated_monthly_sip_inr)
-                : null;
-              const itemPayingNow =
-                goalPayingNow !== null && shareRatio > 0
-                  ? (goalPayingNow * shareRatio).toFixed(2)
-                  : null;
+              const actualInvested = item.actual_invested_inr ?? "0.00";
+              const hasActual = Number(actualInvested) > 0;
               return (
                 <div
                   key={item.id}
@@ -420,12 +420,23 @@ export default function RecommendationsPage() {
                           ? `${shareOfGoalPct}% of ${item.goal_name}`
                           : `${item.allocation_pct}% of plan`}
                       </div>
-                      {itemPayingNow !== null && (
-                        <div className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">
+                      {item.goal_id && (
+                        <div
+                          className={`mt-1.5 inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium ${
+                            hasActual
+                              ? "bg-emerald-50 text-emerald-900 ring-1 ring-emerald-200"
+                              : "bg-slate-100 text-slate-600"
+                          }`}
+                        >
                           <span>Paying Right Now:</span>
-                          <span className="font-mono font-semibold text-emerald-800">
-                            {formatINR(itemPayingNow, { masked: privacyMasked })}/mo
+                          <span className="font-mono font-semibold">
+                            {formatINR(actualInvested, { masked: privacyMasked })}
                           </span>
+                          {item.actual_txn_count ? (
+                            <span className="text-[10px] opacity-75">
+                              ({item.actual_txn_count} txn{item.actual_txn_count > 1 ? "s" : ""})
+                            </span>
+                          ) : null}
                         </div>
                       )}
                     </div>
@@ -520,6 +531,89 @@ export default function RecommendationsPage() {
             })}
           </div>
 
+          {/* Other Investments (linked to this goal but outside Suggested Investments) */}
+          {((resolvedGoalTab !== "__all__" && activeOtherInvestments.length > 0) ||
+            (resolvedGoalTab === "__all__" && allOtherInvestments.length > 0)) && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">
+                    Other Investments{" "}
+                    {resolvedGoalTab !== "__all__" ? `for "${resolvedGoalTab}"` : ""} (
+                    {resolvedGoalTab !== "__all__"
+                      ? activeOtherInvestments.length
+                      : allOtherInvestments.length}
+                    )
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Actual portfolio investments linked to this goal outside the suggested list.
+                    They count toward your &quot;Paying Right Now&quot; total and goal progress
+                    without modifying the suggested blueprint.
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                {(resolvedGoalTab !== "__all__"
+                  ? activeOtherInvestments.map((oi) => ({ ...oi, goal_name: resolvedGoalTab }))
+                  : allOtherInvestments
+                ).map((oi, idx) => (
+                  <div
+                    key={`${oi.goal_name}-${oi.scheme_code ?? oi.stock_symbol ?? oi.name}-${idx}`}
+                    className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-sky-200 bg-sky-50/30 p-4 shadow-xs"
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {resolvedGoalTab === "__all__" && (
+                          <span className="rounded-full bg-white px-2.5 py-0.5 text-xs font-medium text-slate-800 ring-1 ring-slate-200">
+                            {oi.goal_name}
+                          </span>
+                        )}
+                        <span className="rounded-full bg-sky-100 px-2.5 py-0.5 text-xs font-medium capitalize text-sky-900">
+                          {oi.asset_type.replace("_", " ")}
+                          {oi.category ? ` · ${oi.category}` : ""}
+                        </span>
+                        <span className="text-xs text-slate-500">
+                          {oi.transaction_count} transaction
+                          {oi.transaction_count > 1 ? "s" : ""}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 text-sm font-semibold text-slate-900">
+                        {oi.scheme_code ? (
+                          <Link
+                            href={`/mutual-funds/${oi.scheme_code}`}
+                            className="text-slate-900 hover:text-emerald-700 hover:underline"
+                          >
+                            {oi.name} ({oi.scheme_code}) →
+                          </Link>
+                        ) : (
+                          oi.name
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-5 text-right">
+                      <div>
+                        <div className="text-[11px] text-slate-500">Total Invested</div>
+                        <div className="font-mono text-base font-semibold text-slate-900">
+                          {formatINR(oi.invested_amount_inr, { masked: privacyMasked })}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-500">Current Value</div>
+                        <div className="font-mono text-base font-semibold text-emerald-800">
+                          {oi.current_value_inr
+                            ? formatINR(oi.current_value_inr, { masked: privacyMasked })
+                            : "—"}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <p className="text-xs text-slate-500">{current.disclaimer}</p>
         </div>
       )}
@@ -536,7 +630,7 @@ function GoalSufficiencyCard({
 }) {
   const pct = Math.min(100, Math.max(0, Number(gf.achievement_pct)));
   const isEnough = gf.is_enough ?? gf.status === "on_track";
-  const payingNow = gf.paying_now_monthly_inr ?? gf.allocated_monthly_sip_inr;
+  const payingNow = gf.paying_now_monthly_inr ?? "0.00";
   const extraNeeded = Number(gf.extra_monthly_sip_needed_inr || 0);
 
   return (
@@ -614,10 +708,14 @@ function GoalSufficiencyCard({
         <div className="rounded-xl bg-white p-3.5 ring-1 ring-slate-200/80">
           <div className="text-[11px] font-medium text-slate-500">Paying Right Now</div>
           <div className="mt-1 font-mono text-base font-semibold text-emerald-800">
-            {formatINR(payingNow, { masked: privacyMasked })} / mo
+            {formatINR(payingNow, { masked: privacyMasked })}
           </div>
           <div className="mt-0.5 text-[11px] text-slate-500">
-            Plan allocation: {formatINR(gf.allocated_monthly_sip_inr, { masked: privacyMasked })}/mo
+            {gf.goal_id
+              ? Number(payingNow) > 0
+                ? "From actual goal-linked transactions"
+                : "Link transactions in Portfolio"
+              : `Suggested buffer: ${formatINR(gf.allocated_monthly_sip_inr, { masked: privacyMasked })}/mo`}
           </div>
         </div>
 

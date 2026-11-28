@@ -114,6 +114,9 @@ export interface FinancialGoalItem {
   months_remaining: number;
   current_saved_inr: string;
   monthly_contribution_capacity_inr: string;
+  paying_right_now_inr?: string;
+  actual_current_value_inr?: string | null;
+  linked_investments_count?: number;
   priority: "essential" | "important" | "aspirational";
   status: string;
   inflation_adjusted_target_inr: string;
@@ -448,6 +451,17 @@ export interface CandidateFundMetrics {
   max_drawdown_5y: string | null;
 }
 
+export interface OtherGoalInvestment {
+  asset_type: "mutual_fund" | "stock" | string;
+  scheme_code: string | null;
+  stock_symbol: string | null;
+  name: string;
+  category: string | null;
+  invested_amount_inr: string;
+  current_value_inr: string | null;
+  transaction_count: number;
+}
+
 export interface GoalFeasibilityItem {
   goal_id: string | null;
   goal_name: string;
@@ -460,6 +474,8 @@ export interface GoalFeasibilityItem {
   required_monthly_sip_inr: string;
   allocated_monthly_sip_inr: string;
   paying_now_monthly_inr?: string;
+  actual_invested_total_inr?: string;
+  actual_current_value_inr?: string | null;
   total_invested_over_horizon_inr?: string;
   projected_corpus_inr: string;
   shortfall_inr: string;
@@ -468,6 +484,7 @@ export interface GoalFeasibilityItem {
   is_enough?: boolean;
   status: "on_track" | "partial_shortfall" | "needs_action";
   action_plan: string;
+  other_investments?: OtherGoalInvestment[];
 }
 
 export interface RecommendationLineItem {
@@ -482,6 +499,9 @@ export interface RecommendationLineItem {
   candidate_metrics?: CandidateFundMetrics | null;
   allocation_pct: string;
   monthly_amount_inr: string;
+  actual_invested_inr?: string;
+  actual_current_value_inr?: string | null;
+  actual_txn_count?: number;
   rationale: string[];
   risks: string[];
   alternatives: {
@@ -579,6 +599,8 @@ export interface PortfolioTransactionItem {
   id: string;
   scheme_code: string;
   scheme_name: string;
+  goal_id?: string | null;
+  goal_name?: string | null;
   txn_type: string;
   txn_date: string;
   units: string | null;
@@ -620,6 +642,7 @@ export const portfolioApi = {
     portfolioId: string,
     payload: {
       scheme_code: string;
+      goal_id?: string | null;
       txn_type: "buy" | "sell" | "sip" | "switch_in" | "switch_out" | "dividend_reinvest";
       txn_date: string;
       gross_amount_inr?: string;
@@ -630,7 +653,7 @@ export const portfolioApi = {
       notes?: string;
     },
   ) =>
-    apiRequest<{ id: string; scheme_code: string; gross_amount_inr: string }>(
+    apiRequest<{ id: string; scheme_code: string; goal_id?: string | null; gross_amount_inr: string }>(
       `/api/v1/portfolios/${portfolioId}/transactions`,
       { method: "POST", body: JSON.stringify(payload) },
     ),
@@ -638,6 +661,8 @@ export const portfolioApi = {
     portfolioId: string,
     txnId: string,
     payload: {
+      goal_id?: string | null;
+      clear_goal?: boolean;
       txn_type?: "buy" | "sell" | "sip" | "switch_in" | "switch_out" | "dividend_reinvest";
       txn_date?: string;
       gross_amount_inr?: string;

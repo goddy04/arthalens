@@ -1,0 +1,669 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { Briefcase, Plus, Trash2 } from "lucide-react";
+import { AppShell } from "@/components/AppShell";
+import { FreshnessBadge } from "@/components/FreshnessBadge";
+import {
+  ApiError,
+  authApi,
+  portfolioApi,
+  type PortfolioSummaryBundle,
+  type PortfolioTransactionItem,
+  type SipPlanItem,
+  type UserPublic,
+  type WatchlistEntry,
+} from "@/lib/api-client";
+import { formatINR } from "@/lib/formatters";
+
+export default function PortfolioPage() {
+  const router = useRouter();
+  const [user, setUser] = useState<UserPublic | null>(null);
+  const [privacyMasked, setPrivacyMasked] = useState(false);
+  const [portfolioId, setPortfolioId] = useState<string | null>(null);
+  const [summary, setSummary] = useState<PortfolioSummaryBundle | null>(null);
+  const [txns, setTxns] = useState<PortfolioTransactionItem[]>([]);
+  const [sips, setSips] = useState<SipPlanItem[]>([]);
+  const [watchlist, setWatchlist] = useState<WatchlistEntry[]>([]);
+  const [tab, setTab] = useState<"holdings" | "transactions" | "sips" | "watchlist">("holdings");
+
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  // Manual Transaction Form
+  const [schemeCode, setSchemeCode] = useState("122639");
+  const [txnType, setTxnType] = useState<"buy" | "sip" | "sell">("sip");
+  const [txnDate, setTxnDate] = useState("2026-01-05");
+  const [units, setUnits] = useState("");
+  const [price, setPrice] = useState("");
+  const [notes, setNotes] = useState("");
+
+  // SIP Form
+  const [sipScheme, setSipScheme] = useState("122639");
+  const [sipAmount, setSipAmount] = useState("5000");
+  const [sipDay, setSipDay] = useState("5");
+  const [sipStart, setSipStart] = useState("2026-01-05");
+
+  // Watchlist Form
+  const [watchScheme, setWatchScheme] = useState("");
+  const [watchNotes, setWatchNotes] = useState("");
+
+  const refreshPortfolio = useCallback(async (pid: string) => {
+    const [sum, txList, sipList, wl] = await Promise.all([
+      portfolioApi.getSummary(pid),
+      portfolioApi.listTransactions(pid),
+      portfolioApi.listSips(pid),
+      portfolioApi.listWatchlist(),
+    ]);
+    setSummary(sum);
+    setTxns(txList);
+    setSips(sipList);
+    setWatchlist(wl);
+  }, []);
+
+  useEffect(() => {
+    async function init() {
+      try {
+        const [me, list] = await Promise.all([authApi.me(), portfolioApi.list()]);
+        setUser(me);
+        const pid = list[0].id;
+        setPortfolioId(pid);
+        await refreshPortfolio(pid);
+      } catch {
+        router.push("/login");
+      }
+    }
+    void init();
+  }, [router, refreshPortfolio]);
+
+  async function handleAddTxn(e: FormEvent) {
+    e.preventDefault();
+    if (!portfolioId) return;
+    setSaving(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      await portfolioApi.addTransaction(portfolioId, {
+        scheme_code: schemeCode,
+        txn_type: txnType,
+        txn_date: txnDate,
+        units,
+        price_per_unit: price,
+        notes: notes || undefined,
+      });
+      await refreshPortfolio(portfolioId);
+      setUnits("");
+      setPrice("");
+      setNotes("");
+      setFeedback("Transaction recorded and FIFO holdings + XIRR recomputed.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not record transaction.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDeleteTxn(id: string) {
+    if (!portfolioId) return;
+    setError(null);
+    try {
+      await portfolioApi.deleteTransaction(portfolioId, id);
+      await refreshPortfolio(portfolioId);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not delete transaction.");
+    }
+  }
+
+  async function handleCreateSip(e: FormEvent) {
+    e.preventDefault();
+    if (!portfolioId) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await portfolioApi.createSip(portfolioId, {
+        scheme_code: sipScheme,
+        amount_inr: sipAmount,
+        day_of_month: Number(sipDay) || 5,
+        start_date: sipStart,
+      });
+      await refreshPortfolio(portfolioId);
+      setFeedback("SIP plan saved.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not save SIP plan.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleSipStatus(id: string, status: "active" | "paused" | "cancelled") {
+    if (!portfolioId) return;
+    await portfolioApi.updateSipStatus(portfolioId, id, status);
+    await refreshPortfolio(portfolioId);
+  }
+
+  async function handleAddWatchlist(e: FormEvent) {
+    e.preventDefault();
+    if (!portfolioId || !watchScheme.trim()) return;
+    setError(null);
+    try {
+      await portfolioApi.addWatchlist({
+        scheme_code: watchScheme.trim(),
+        thesis_notes: watchNotes.trim() || undefined,
+      });
+      setWatchScheme("");
+      setWatchNotes("");
+      await refreshPortfolio(portfolioId);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not add to watchlist.");
+    }
+  }
+
+  async function handleDeleteWatchlist(id: string) {
+    if (!portfolioId) return;
+    await portfolioApi.deleteWatchlist(id);
+    await refreshPortfolio(portfolioId);
+  }
+
+  if (!user || !summary) {
+    return (
+      <div className="flex min-h-screen items-center justify-center text-sm text-slate-500">
+        Loading your portfolio ledger...
+      </div>
+    );
+  }
+
+  const s = summary.summary;
+
+  return (
+    <AppShell
+      user={user}
+      privacyMasked={privacyMasked}
+      onTogglePrivacy={() => setPrivacyMasked((v) => !v)}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-0.5 text-xs font-medium text-emerald-800 ring-1 ring-emerald-200">
+            Actual Holdings Ledger · Isolated from Hypothetical Plans &amp; Watchlists
+          </span>
+          <h1 className="mt-2 text-2xl font-semibold text-slate-900">
+            {summary.portfolio.name}
+          </h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Valued against official AMFI daily NAVs using Indian FIFO lot accounting and exact XIRR.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setTab("transactions")}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800"
+        >
+          <Plus className="h-4 w-4" /> Record Manual Transaction
+        </button>
+      </div>
+
+      {/* KPI Strip */}
+      <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+          <div className="text-xs text-slate-500">Total Invested</div>
+          <div className="mt-1 text-xl font-semibold text-slate-900">
+            {formatINR(s.total_invested_inr, { masked: privacyMasked })}
+          </div>
+        </div>
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+          <div className="text-xs text-slate-500">Current Value</div>
+          <div className="mt-1 text-xl font-semibold text-slate-900">
+            {formatINR(s.current_value_inr, { masked: privacyMasked })}
+          </div>
+        </div>
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+          <div className="text-xs text-slate-500">Unrealized P/L</div>
+          <div
+            className={`mt-1 text-xl font-semibold ${
+              Number(s.unrealized_gain_inr) >= 0 ? "text-emerald-700" : "text-rose-700"
+            }`}
+          >
+            {formatINR(s.unrealized_gain_inr, { masked: privacyMasked })}
+          </div>
+          <div className="text-[11px] text-slate-500">
+            {s.absolute_return_pct ? `${s.absolute_return_pct}% abs` : "—"}
+          </div>
+        </div>
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+          <div className="text-xs text-slate-500">Portfolio XIRR</div>
+          <div className="mt-1 text-xl font-semibold text-slate-900">
+            {s.xirr_pct ? `${s.xirr_pct}%` : "N/A"}
+          </div>
+          <div className="text-[11px] text-slate-500">Shown for holdings ≥ 30d</div>
+        </div>
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+          <div className="text-xs text-slate-500">Active Monthly SIPs</div>
+          <div className="mt-1 text-xl font-semibold text-slate-900">
+            {formatINR(s.active_monthly_sip_inr, { masked: privacyMasked })}
+          </div>
+          <div className="text-[11px] text-slate-500">
+            Realized gain: {formatINR(s.realized_gain_inr, { masked: privacyMasked })}
+          </div>
+        </div>
+      </div>
+
+      {/* Tabs */}
+      <div className="mt-6 flex flex-wrap gap-2 border-b border-slate-200 pb-2">
+        {[
+          { id: "holdings", label: `Holdings (${summary.holdings.length})` },
+          { id: "transactions", label: `Transactions (${txns.length})` },
+          { id: "sips", label: `SIP Plans (${sips.length})` },
+          { id: "watchlist", label: `Watchlist (${watchlist.length})` },
+        ].map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setTab(t.id as typeof tab)}
+            className={`rounded-lg px-4 py-2 text-sm font-medium ${
+              tab === t.id ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-200/70"
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {feedback && (
+        <div className="mt-4 rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
+          {feedback}
+        </div>
+      )}
+      {error && (
+        <div className="mt-4 rounded-xl bg-rose-50 px-4 py-3 text-sm text-rose-800">
+          {error}
+        </div>
+      )}
+
+      {/* Tab 1: Holdings */}
+      {tab === "holdings" && (
+        <div className="mt-5 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+          {summary.holdings.length === 0 ? (
+            <div className="p-10 text-center">
+              <Briefcase className="mx-auto h-8 w-8 text-slate-400" />
+              <h2 className="mt-3 text-base font-semibold text-slate-900">
+                No actual holdings recorded yet
+              </h2>
+              <p className="mt-1 text-sm text-slate-600">
+                Once you make your first real mutual fund SIP or lump-sum investment, record it
+                under <strong>Transactions</strong> to track live value and XIRR.
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                  <tr>
+                    <th className="px-4 py-3">Scheme</th>
+                    <th className="px-4 py-3 text-right">Units</th>
+                    <th className="px-4 py-3 text-right">Avg Cost / NAV</th>
+                    <th className="px-4 py-3 text-right">Invested</th>
+                    <th className="px-4 py-3 text-right">Current Value</th>
+                    <th className="px-4 py-3 text-right">Gain / XIRR</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {summary.holdings.map((h) => (
+                    <tr key={h.holding_id} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-3">
+                        <Link
+                          href={`/mutual-funds/${h.scheme_code}`}
+                          className="font-semibold text-slate-900 hover:text-emerald-700 hover:underline"
+                        >
+                          {h.scheme_name}
+                        </Link>
+                        <div className="mt-1 flex items-center gap-2">
+                          <span className="text-slate-500">{h.scheme_code}</span>
+                          <FreshnessBadge
+                            freshness={h.freshness}
+                            asOfDate={h.latest_nav_date}
+                          />
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono">{h.total_units}</td>
+                      <td className="px-4 py-3 text-right font-mono">
+                        ₹{h.avg_cost_price}
+                        <div className="text-[11px] text-slate-500">
+                          NAV: {h.latest_nav ? `₹${h.latest_nav}` : "—"}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono">
+                        {formatINR(h.invested_amount_inr, { masked: privacyMasked })}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono font-semibold text-slate-900">
+                        {formatINR(h.current_value_inr, { masked: privacyMasked })}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono">
+                        <div
+                          className={
+                            Number(h.unrealized_gain_inr ?? 0) >= 0
+                              ? "font-semibold text-emerald-700"
+                              : "font-semibold text-rose-700"
+                          }
+                        >
+                          {formatINR(h.unrealized_gain_inr, { masked: privacyMasked })}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          XIRR: {h.xirr_pct ? `${h.xirr_pct}%` : "<30d"}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 2: Transactions */}
+      {tab === "transactions" && (
+        <div className="mt-5 grid gap-6 lg:grid-cols-3">
+          <form
+            onSubmit={(e) => void handleAddTxn(e)}
+            className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
+          >
+            <h2 className="text-sm font-semibold text-slate-900">Record Manual Transaction</h2>
+            <div>
+              <label className="block text-xs text-slate-600">AMFI Scheme Code</label>
+              <input
+                type="text"
+                required
+                value={schemeCode}
+                onChange={(e) => setSchemeCode(e.target.value)}
+                placeholder="e.g., 122639"
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs text-slate-600">Type</label>
+                <select
+                  value={txnType}
+                  onChange={(e) => setTxnType(e.target.value as typeof txnType)}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-2.5 py-2 text-sm"
+                >
+                  <option value="sip">SIP</option>
+                  <option value="buy">Lump Sum Buy</option>
+                  <option value="sell">Redeem / Sell</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600">Date</label>
+                <input
+                  type="date"
+                  required
+                  value={txnDate}
+                  onChange={(e) => setTxnDate(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-2.5 py-2 text-sm"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs text-slate-600">Units</label>
+                <input
+                  type="number"
+                  step="0.0001"
+                  required
+                  min="0.0001"
+                  value={units}
+                  onChange={(e) => setUnits(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-600">Purchase/Sell NAV (₹)</label>
+                <input
+                  type="number"
+                  step="0.0001"
+                  required
+                  min="0.0001"
+                  value={price}
+                  onChange={(e) => setPrice(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-600">Notes (optional)</label>
+              <input
+                type="text"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={saving}
+              className="w-full rounded-xl bg-emerald-700 px-4 py-2.5 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-60"
+            >
+              {saving ? "Saving..." : "Save Transaction"}
+            </button>
+          </form>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-2">
+            <h2 className="text-sm font-semibold text-slate-900">Transaction Ledger</h2>
+            {txns.length === 0 ? (
+              <p className="mt-3 text-xs text-slate-500">No transactions recorded yet.</p>
+            ) : (
+              <div className="mt-3 space-y-2.5">
+                {txns.map((t) => (
+                  <div
+                    key={t.id}
+                    className="flex items-center justify-between rounded-xl border border-slate-200 p-3 text-xs"
+                  >
+                    <div>
+                      <div className="font-semibold text-slate-900">
+                        <span className="uppercase text-emerald-700">{t.txn_type}</span> ·{" "}
+                        {t.scheme_name}
+                      </div>
+                      <div className="mt-0.5 text-slate-600">
+                        {t.txn_date} · {t.units} units @ ₹{t.price_per_unit} ={" "}
+                        <strong>
+                          {formatINR(t.gross_amount_inr, { masked: privacyMasked })}
+                        </strong>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteTxn(t.id)}
+                      className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Tab 3: SIP Plans */}
+      {tab === "sips" && (
+        <div className="mt-5 grid gap-6 lg:grid-cols-3">
+          <form
+            onSubmit={(e) => void handleCreateSip(e)}
+            className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
+          >
+            <h2 className="text-sm font-semibold text-slate-900">Track Recurring SIP</h2>
+            <input
+              type="text"
+              required
+              value={sipScheme}
+              onChange={(e) => setSipScheme(e.target.value)}
+              placeholder="AMFI Scheme Code"
+              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+            />
+            <input
+              type="number"
+              required
+              min="100"
+              value={sipAmount}
+              onChange={(e) => setSipAmount(e.target.value)}
+              placeholder="Monthly Amount (₹)"
+              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="number"
+                min="1"
+                max="28"
+                value={sipDay}
+                onChange={(e) => setSipDay(e.target.value)}
+                placeholder="SIP Day (1-28)"
+                className="rounded-xl border border-slate-300 px-3 py-2 text-sm"
+              />
+              <input
+                type="date"
+                value={sipStart}
+                onChange={(e) => setSipStart(e.target.value)}
+                className="rounded-xl border border-slate-300 px-2.5 py-2 text-sm"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={saving}
+              className="w-full rounded-xl bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800"
+            >
+              Add SIP Plan
+            </button>
+          </form>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-2">
+            <h2 className="text-sm font-semibold text-slate-900">Your SIP Schedule</h2>
+            {sips.length === 0 ? (
+              <p className="mt-3 text-xs text-slate-500">No SIP schedules tracked yet.</p>
+            ) : (
+              <div className="mt-3 space-y-2.5">
+                {sips.map((sip) => (
+                  <div
+                    key={sip.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 p-3 text-xs"
+                  >
+                    <div>
+                      <div className="font-semibold text-slate-900">{sip.scheme_name}</div>
+                      <div className="text-slate-600">
+                        {formatINR(sip.amount_inr, { masked: privacyMasked })} / {sip.frequency} ·
+                        Day {sip.day_of_month} ·{" "}
+                        <strong className="capitalize">{sip.status}</strong>
+                      </div>
+                    </div>
+                    <div className="flex gap-1.5">
+                      {sip.status !== "active" && (
+                        <button
+                          type="button"
+                          onClick={() => void handleSipStatus(sip.id, "active")}
+                          className="rounded-lg bg-emerald-50 px-2.5 py-1 font-medium text-emerald-800"
+                        >
+                          Resume
+                        </button>
+                      )}
+                      {sip.status === "active" && (
+                        <button
+                          type="button"
+                          onClick={() => void handleSipStatus(sip.id, "paused")}
+                          className="rounded-lg bg-amber-50 px-2.5 py-1 font-medium text-amber-900"
+                        >
+                          Pause
+                        </button>
+                      )}
+                      {sip.status !== "cancelled" && (
+                        <button
+                          type="button"
+                          onClick={() => void handleSipStatus(sip.id, "cancelled")}
+                          className="rounded-lg bg-rose-50 px-2.5 py-1 font-medium text-rose-800"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Tab 4: Watchlist */}
+      {tab === "watchlist" && (
+        <div className="mt-5 grid gap-6 lg:grid-cols-3">
+          <form
+            onSubmit={(e) => void handleAddWatchlist(e)}
+            className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
+          >
+            <h2 className="text-sm font-semibold text-slate-900">Add to Watchlist</h2>
+            <p className="text-xs text-slate-500">
+              Watchlist funds never affect your actual net worth or XIRR.
+            </p>
+            <input
+              type="text"
+              required
+              value={watchScheme}
+              onChange={(e) => setWatchScheme(e.target.value)}
+              placeholder="AMFI Scheme Code"
+              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+            />
+            <input
+              type="text"
+              value={watchNotes}
+              onChange={(e) => setWatchNotes(e.target.value)}
+              placeholder="Why are you watching this fund?"
+              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+            />
+            <button
+              type="submit"
+              className="w-full rounded-xl bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
+            >
+              Add to Watchlist
+            </button>
+          </form>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-2">
+            <h2 className="text-sm font-semibold text-slate-900">Watched Schemes</h2>
+            {watchlist.length === 0 ? (
+              <p className="mt-3 text-xs text-slate-500">Your watchlist is empty.</p>
+            ) : (
+              <div className="mt-3 space-y-2.5">
+                {watchlist.map((w) => (
+                  <div
+                    key={w.id}
+                    className="flex items-center justify-between rounded-xl border border-slate-200 p-3 text-xs"
+                  >
+                    <div>
+                      <Link
+                        href={`/mutual-funds/${w.scheme_code}`}
+                        className="font-semibold text-slate-900 hover:text-emerald-700 hover:underline"
+                      >
+                        {w.scheme_name}
+                      </Link>
+                      <div className="text-slate-600">
+                        NAV: {w.latest_nav ? `₹${w.latest_nav}` : "—"} · {w.thesis_notes ?? "No notes"}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteWatchlist(w.id)}
+                      className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </AppShell>
+  );
+}

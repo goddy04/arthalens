@@ -471,3 +471,145 @@ export const plannerApi = {
     }),
   list: () => apiRequest<PortfolioRecommendationBundle[]>("/api/v1/planner/recommendations"),
 };
+
+export interface PortfolioListItem {
+  id: string;
+  name: string;
+  description: string | null;
+  is_default: boolean;
+  created_at: string;
+}
+
+export interface PortfolioHoldingItem {
+  holding_id: string;
+  scheme_code: string;
+  scheme_name: string;
+  amc_name: string | null;
+  sebi_sub_category: string | null;
+  plan_type: string;
+  tax_category: string;
+  total_units: string;
+  avg_cost_price: string;
+  latest_nav: string | null;
+  latest_nav_date: string | null;
+  freshness: "current" | "delayed" | "stale";
+  invested_amount_inr: string;
+  current_value_inr: string | null;
+  unrealized_gain_inr: string | null;
+  absolute_return_pct: string | null;
+  xirr_pct: string | null;
+}
+
+export interface PortfolioSummaryBundle {
+  portfolio: { id: string; name: string };
+  is_actual_holdings: true;
+  summary: {
+    total_invested_inr: string;
+    current_value_inr: string;
+    unrealized_gain_inr: string;
+    realized_gain_inr: string;
+    absolute_return_pct: string | null;
+    xirr_pct: string | null;
+    active_monthly_sip_inr: string;
+    holdings_count: number;
+    allocation_by_tax_category: Record<string, string>;
+  };
+  holdings: PortfolioHoldingItem[];
+}
+
+export interface PortfolioTransactionItem {
+  id: string;
+  scheme_code: string;
+  scheme_name: string;
+  txn_type: string;
+  txn_date: string;
+  units: string;
+  price_per_unit: string;
+  gross_amount_inr: string;
+  charges_inr: string;
+  entry_source: string;
+  notes: string | null;
+}
+
+export interface SipPlanItem {
+  id: string;
+  scheme_code: string;
+  scheme_name: string;
+  amount_inr: string;
+  day_of_month: number;
+  frequency: string;
+  start_date: string;
+  status: "active" | "paused" | "cancelled";
+}
+
+export interface WatchlistEntry {
+  id: string;
+  scheme_code: string;
+  scheme_name: string;
+  sebi_sub_category: string | null;
+  latest_nav: string | null;
+  latest_nav_date: string | null;
+  thesis_notes: string | null;
+}
+
+export const portfolioApi = {
+  list: () => apiRequest<PortfolioListItem[]>("/api/v1/portfolios"),
+  getSummary: (portfolioId: string) =>
+    apiRequest<PortfolioSummaryBundle>(`/api/v1/portfolios/${portfolioId}/summary`),
+  listTransactions: (portfolioId: string) =>
+    apiRequest<PortfolioTransactionItem[]>(`/api/v1/portfolios/${portfolioId}/transactions`),
+  addTransaction: (
+    portfolioId: string,
+    payload: {
+      scheme_code: string;
+      txn_type: "buy" | "sell" | "sip" | "switch_in" | "switch_out" | "dividend_reinvest";
+      txn_date: string;
+      units: string;
+      price_per_unit: string;
+      charges_inr?: string;
+      notes?: string;
+    },
+  ) =>
+    apiRequest<{ id: string; scheme_code: string; gross_amount_inr: string }>(
+      `/api/v1/portfolios/${portfolioId}/transactions`,
+      { method: "POST", body: JSON.stringify(payload) },
+    ),
+  deleteTransaction: (portfolioId: string, txnId: string) =>
+    apiRequest<{ deleted: boolean }>(`/api/v1/portfolios/${portfolioId}/transactions/${txnId}`, {
+      method: "DELETE",
+    }),
+  listSips: (portfolioId: string) =>
+    apiRequest<SipPlanItem[]>(`/api/v1/portfolios/${portfolioId}/sips`),
+  createSip: (
+    portfolioId: string,
+    payload: {
+      scheme_code: string;
+      amount_inr: string;
+      day_of_month: number;
+      start_date: string;
+    },
+  ) =>
+    apiRequest<{ id: string; status: string }>(`/api/v1/portfolios/${portfolioId}/sips`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateSipStatus: (
+    portfolioId: string,
+    sipId: string,
+    status: "active" | "paused" | "cancelled",
+  ) =>
+    apiRequest<{ id: string; status: string }>(
+      `/api/v1/portfolios/${portfolioId}/sips/${sipId}`,
+      { method: "PATCH", body: JSON.stringify({ status }) },
+    ),
+  listWatchlist: () => apiRequest<WatchlistEntry[]>("/api/v1/portfolios/watchlists/items"),
+  addWatchlist: (payload: { scheme_code: string; thesis_notes?: string }) =>
+    apiRequest<{ id: string; scheme_code: string }>("/api/v1/portfolios/watchlists/items", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteWatchlist: (id: string) =>
+    apiRequest<{ deleted: boolean }>(`/api/v1/portfolios/watchlists/items/${id}`, {
+      method: "DELETE",
+    }),
+};

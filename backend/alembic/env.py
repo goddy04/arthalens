@@ -20,6 +20,7 @@ from app.modules.auth import models as _auth_models  # noqa: F401
 from app.modules.goals import models as _goals_models  # noqa: F401
 from app.modules.market_data import models as _market_data_models  # noqa: F401
 from app.modules.planner import models as _planner_models  # noqa: F401
+from app.modules.portfolio import models as _portfolio_models  # noqa: F401
 from app.modules.profile import models as _profile_models  # noqa: F401
 
 config = context.config

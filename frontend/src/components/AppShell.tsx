@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  Briefcase,
   Eye,
   EyeOff,
   GitCompare,
@@ -42,6 +43,7 @@ export function AppShell({
 
   const navItems = [
     { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+    { href: "/portfolio", label: "Portfolio", icon: Briefcase },
     { href: "/onboarding", label: "Profile", icon: UserCheck },
     { href: "/goals", label: "Goals", icon: Target },
     { href: "/recommendations", label: "My Plan", icon: Sparkles },

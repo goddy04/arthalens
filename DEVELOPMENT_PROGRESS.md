@@ -1,7 +1,7 @@
 # Development Progress Tracker
 
 **Project:** ArthaLens — AI-Powered Personal Wealth Management Platform (India)  
-**Current Phase:** Phase 3 Complete — Ready for Phase 4 (Actual Portfolio Tracker, Manual Ledger, FIFO & XIRR)  
+**Current Phase:** Phase 4 Complete — Ready for Phase 5 (Stock Intelligence, NSE Filings & Fundamental Red Flags)  
 **Last Updated:** 2026-11-28
 
 ---
@@ -17,7 +17,7 @@
 - [x] **Phase 1:** Secure Auth (Argon2id + HttpOnly JWT + Rotating Refresh + CSRF + Audit), Financial Onboarding & Readiness Gate, Risk Tolerance Engine, Goal Planner & SIP Simulator (11 backend tests + frontend build green)
 - [x] **Phase 2:** Mutual Fund Data Engine (Official AMFI `NAVAll.txt` sync + lazy-cached MFapi.in history + AMC Excel/CSV holdings parser + Indian tax rules), Deterministic Quant Engine (CAGR, 3Y rolling, Sharpe, Sortino, Max Drawdown, Overlap %), MF Explorer, Fund Detail & Comparison UI (16 backend tests + frontend build green)
 - [x] **Phase 3:** Personalized Portfolio Builder (physically isolated hypothetical plans, Readiness Gate + Horizon × Risk matrix, live AMFI Direct Growth shortlisting, version history, Main Dashboard & Recommendations UI — 20 backend tests + frontend build green)
-- [ ] **Phase 4:** Actual Portfolio Tracker, Manual Ledger, FIFO Lots & XIRR
+- [x] **Phase 4:** Actual Portfolio Tracker, Manual Transaction Ledger, Indian FIFO Tax Lots, Exact XIRR Solver, SIP Manager & Watchlist (23 backend tests + frontend build green)
 - [ ] **Phase 5:** Stock Intelligence, Fundamental Red Flags & NSE Announcements
 - [ ] **Phase 6:** Portfolio Optimizer, Continuous Monitoring & In-App Alerts
 - [ ] **Phase 7:** Hybrid AI Wealth Manager (PII-Scrubbed Cloud + Local Ollama + Offline Fallback) & Web Research Engine
@@ -48,7 +48,8 @@
 
 ## Next Steps
 
-1. Start **Phase 4: Actual Portfolio Tracker, Manual Entry, FIFO Tax Lots & XIRR**:
-   - Create Alembic migration #4 for `portfolios`, `portfolio_transactions`, `tax_lots`, `portfolio_holdings`, `sip_investments`, `goal_holding_allocations`, `watchlists`, and `watchlist_items` (strictly isolated from hypothetical recommendations!).
-   - Build exact `Decimal` Newton-Raphson **XIRR**, Indian **FIFO** capital-gains lot engine (STCG vs LTCG per SIP tranche), duplicate-transaction guard, and unit-sufficiency validation.
-   - Build the Portfolio Overview screen (Holdings, Manual Transaction Entry, SIP Manager, Watchlist) and connect real holdings into the Main Dashboard.
+1. Start **Phase 5: Stock Intelligence, Fundamental Red Flags & NSE Announcements**:
+   - Create Alembic migration #5 for `stocks`, `stock_price_history`, `stock_fundamentals`, `corporate_announcements`, and `economic_indicators`.
+   - Implement cached personal-use `yfinance` EOD & baseline fundamentals adapter + Official **NSE Corporate Announcements RSS** poller (`Online_announcements.xml`) + corporate-action split guard.
+   - Build the deterministic **Fundamental Red-Flag Detector** (CFO vs PAT divergence, rising leverage, profitability trends — never overreacting to 1-day price noise).
+   - Build Stock Explorer & Stock Analysis screens in Next.js.

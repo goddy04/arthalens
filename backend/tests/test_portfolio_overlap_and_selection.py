@@ -510,7 +510,7 @@ def test_quality_guardrail_prevents_diversification_from_picking_weak_fund() -> 
 
 @pytest.mark.asyncio
 async def test_plans_api_end_to_end_overlap_analysis_and_amc_agnostic_selection() -> None:
-    test_engine = build_engine()
+    test_engine = build_engine(test=True)
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)

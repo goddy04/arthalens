@@ -416,6 +416,7 @@ async def get_scheme_holdings(
                     "instrument_name": h.instrument_name,
                     "asset_class": h.asset_class,
                     "sector": h.sector,
+                    "market_cap_bucket": h.market_cap_bucket,
                     "credit_rating": h.credit_rating,
                     "weight_pct": f"{h.weight_pct:.2f}",
                 }
@@ -481,6 +482,7 @@ async def upload_scheme_holdings(
                 instrument_name=r.instrument_name,
                 asset_class=r.asset_class,
                 sector=r.sector,
+                market_cap_bucket=r.market_cap_bucket,
                 credit_rating=r.credit_rating,
                 weight_pct=r.weight_pct,
                 source_id=sources["amc_disclosure"].id,

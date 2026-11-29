@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
+import { PortfolioDiversificationPanel } from "@/components/PortfolioDiversificationPanel";
 import {
   ApiError,
   authApi,
@@ -665,6 +666,19 @@ export default function RecommendationsPage() {
                 ))}
               </div>
             </div>
+          )}
+
+          {/* Portfolio Diversification Analysis (Overlap, Sector, Market-Cap & Underlying Asset Exposure) */}
+          {current.portfolio_diversification && (
+            <PortfolioDiversificationPanel
+              report={
+                resolvedGoalTab !== "__all__" &&
+                current.portfolio_diversification.by_goal?.[resolvedGoalTab]
+                  ? current.portfolio_diversification.by_goal[resolvedGoalTab]
+                  : current.portfolio_diversification
+              }
+              scopeLabel={resolvedGoalTab !== "__all__" ? resolvedGoalTab : "Complete Plan"}
+            />
           )}
 
           <p className="text-xs text-slate-500">{current.disclaimer}</p>

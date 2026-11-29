@@ -74,7 +74,21 @@ Every ingested record must pass a **Data Gatekeeper** before touching PostgreSQL
 
 ---
 
-## 4. What Cannot Realistically Be Delivered 100% Automatically for ₹0
+## 4. Portfolio Overlap & Underlying Holdings Data Methodology (Phase 12)
+
+The **Plans** Portfolio Overlap Analyzer (`backend/app/modules/planner/overlap_analyzer.py`) evaluates recommended funds together using verified underlying holdings from `mf_portfolio_holdings`:
+
+1. **Primary Source (₹0 Personal Use):** Official **SEBI-mandated AMC Monthly Portfolio Disclosures** (Excel/CSV published within 10 days of month-end by every Indian AMC), imported via `POST /api/v1/mutual-funds/{scheme_code}/upload-holdings` (parsed by `amc_parser.py` with automatic ISIN validation, asset-class inference for Equity/Debt/Cash/TREPS/Gold/Other, and optional Market-Cap column detection).
+2. **Security Matching & Enrichment:**
+   - Matches holdings by canonical **12-character ISIN** first (with corporate merger alias normalization, e.g. HDFC Ltd → HDFC Bank, Mindtree → LTIMindtree), falling back to legal-suffix-stripped company names only when ISIN is absent.
+   - Enriches missing sectors and market-cap buckets from the local `stocks` table (`stocks.isin`) and the documented **SEBI/AMFI Semi-Annual Market-Cap Classification** reference map (Top 100 = Large Cap, 101–250 = Mid Cap, 251+ = Small Cap). Any security without verified classification remains strictly **`Unclassified`** (never guessed from the mutual fund's SEBI category name).
+3. **Strict Honesty & Commercial Upgrade Path:**
+   - **No free legal REST API** provides real-time/automated monthly stock holdings across all 44 Indian AMCs simultaneously. Commercial institutional feeds (Morningstar, Accord Fintech, Value Research Enterprise, or CRISIL Fund Data) typically cost ₹15,000–₹75,000+/month and are strictly optional if scaling commercially.
+   - At ₹0/month personal use, whenever a fund's monthly holdings have not yet been uploaded, pairwise overlap returns `Unavailable` (`null`) — **never `0%` overlap** — and the portfolio combination selector assigns a neutral diversification score (`50/100`) so missing holdings never produce fake diversification bonuses.
+
+---
+
+## 5. What Cannot Realistically Be Delivered 100% Automatically for ₹0
 
 Being honest upfront saves months of frustration:
 1. **Real-Time Tick-by-Tick NSE/BSE Streaming:** Not available for free legally (and unnecessary for long-term personal wealth building — EOD prices are ideal).

@@ -13,7 +13,12 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from app.modules.auth.dependencies import CsrfProtected, CurrentUser, DbSession, write_audit_log
 from app.modules.goals.models import FinancialGoal
 from app.modules.market_data.mfapi import ensure_scheme_nav_history
-from app.modules.market_data.models import MFMetricsCache, MFPortfolioHolding, MutualFundScheme
+from app.modules.market_data.models import (
+    DataSource,
+    MFMetricsCache,
+    MFPortfolioHolding,
+    MutualFundScheme,
+)
 from app.modules.mf_intelligence.analytics import compute_all_mf_metrics
 from app.modules.planner.domain import GoalInput, build_personalized_portfolio_plan
 from app.modules.planner.goal_tracking import (
@@ -26,6 +31,17 @@ from app.modules.planner.models import (
     PortfolioRecommendation,
     RecommendationHistory,
     RecommendationItem,
+)
+from app.modules.planner.overlap_analyzer import (
+    FundHoldingsInput,
+    RawHoldingInput,
+    analyze_portfolio_diversification,
+)
+from app.modules.planner.portfolio_selector import (
+    CandidateFundOption,
+    SlotCandidatePool,
+    filter_eligible_candidates,
+    select_optimal_portfolio_combination,
 )
 from app.modules.planner.scoring import (
     FundEvaluationInput,
@@ -45,23 +61,12 @@ from app.modules.profile.models import (
     RiskAssessment,
     UserProfile,
 )
+from app.modules.stock_intelligence.models import Stock
 
 router = APIRouter(prefix="/planner", tags=["planner"])
 
-PREFERRED_AMCS = (
-    "HDFC Mutual Fund",
-    "ICICI Prudential Mutual Fund",
-    "SBI Mutual Fund",
-    "PPFAS Mutual Fund",
-    "UTI Mutual Fund",
-    "Kotak Mahindra Mutual Fund",
-    "Nippon India Mutual Fund",
-    "Axis Mutual Fund",
-    "Mirae Asset Mutual Fund",
-    "DSP Mutual Fund",
-)
-
 # Category matching: (sub_cat_kw, name_kw, excluded_name_substrings)
+# NOTE: Candidate selection is strictly AMC-agnostic — zero large-AMC preference list!
 CATEGORY_SEARCH_FILTERS: dict[str, tuple[str | None, str | None, tuple[str, ...]]] = {
     "Liquid Fund": ("Liquid Fund", "Liquid Fund", ("overnight", "ultra")),
     "Arbitrage Fund": ("Arbitrage Fund", "Arbitrage", ()),
@@ -254,7 +259,86 @@ async def _derive_credit_quality_score(
     return round(min(100.0, (high_grade / total_w) * 100.0), 2)
 
 
-async def _shortlist_schemes_for_category(
+async def _load_stock_enrichment(session: DbSession) -> dict[str, dict[str, str | None]]:
+    """Load local Stock master table (ISIN -> sector, market_cap_bucket) for holdings enrichment."""
+    rows = (
+        await session.execute(
+            select(Stock.isin, Stock.sector, Stock.market_cap_bucket).where(Stock.isin.is_not(None))
+        )
+    ).all()
+    return {
+        str(isin).strip().upper(): {
+            "sector": sector,
+            "market_cap_bucket": cap_bucket,
+        }
+        for isin, sector, cap_bucket in rows
+        if isin
+    }
+
+
+async def _load_latest_holdings_for_schemes(
+    session: DbSession,
+    scheme_ids: list[UUID],
+) -> dict[UUID, tuple[list[RawHoldingInput], date | None, str | None, str | None]]:
+    """Batch-load each scheme's latest disclosed monthly portfolio holdings & provenance."""
+    if not scheme_ids:
+        return {}
+
+    latest_months_rows = (
+        await session.execute(
+            select(
+                MFPortfolioHolding.scheme_id,
+                func.max(MFPortfolioHolding.disclosure_month),
+            )
+            .where(MFPortfolioHolding.scheme_id.in_(scheme_ids))
+            .group_by(MFPortfolioHolding.scheme_id)
+        )
+    ).all()
+    latest_by_scheme: dict[UUID, date] = {
+        sid: dm for sid, dm in latest_months_rows if dm is not None
+    }
+    if not latest_by_scheme:
+        return {}
+
+    rows = (
+        await session.execute(
+            select(MFPortfolioHolding, DataSource.name)
+            .outerjoin(DataSource, MFPortfolioHolding.source_id == DataSource.id)
+            .where(MFPortfolioHolding.scheme_id.in_(list(latest_by_scheme.keys())))
+            .order_by(MFPortfolioHolding.weight_pct.desc())
+        )
+    ).all()
+
+    grouped: dict[UUID, list[RawHoldingInput]] = {}
+    meta_by_scheme: dict[UUID, tuple[str | None, str | None]] = {}
+    for h, src_name in rows:
+        if h.disclosure_month != latest_by_scheme.get(h.scheme_id):
+            continue
+        grouped.setdefault(h.scheme_id, []).append(
+            RawHoldingInput(
+                instrument_name=h.instrument_name,
+                weight_pct=h.weight_pct,
+                instrument_isin=h.instrument_isin,
+                asset_class=h.asset_class,
+                sector=h.sector,
+                market_cap_bucket=h.market_cap_bucket,
+                credit_rating=h.credit_rating,
+            )
+        )
+        if h.scheme_id not in meta_by_scheme:
+            meta_by_scheme[h.scheme_id] = (
+                src_name or "SEBI AMC Monthly Portfolio Disclosure",
+                h.fetched_at.isoformat() if h.fetched_at else None,
+            )
+
+    out: dict[UUID, tuple[list[RawHoldingInput], date | None, str | None, str | None]] = {}
+    for sid, dm in latest_by_scheme.items():
+        src_name, updated = meta_by_scheme.get(sid, (None, None))
+        out[sid] = (grouped.get(sid, []), dm, src_name, updated)
+    return out
+
+
+async def _evaluate_and_shortlist_category_candidates(
     session: DbSession,
     *,
     asset_class: str,
@@ -262,12 +346,12 @@ async def _shortlist_schemes_for_category(
     direct_only: bool,
     suitability: UserSuitabilityContext | None = None,
 ) -> tuple[
-    MutualFundScheme | None,
-    MFMetricsCache | None,
-    FundEvaluationResult | None,
-    list[dict[str, Any]],
+    list[CandidateFundOption],
+    list[Any],
+    dict[str, MutualFundScheme],
+    dict[str, MFMetricsCache | None],
 ]:
-    """Shortlist 1 primary + up to 2 runner-ups using the category-specific rolling & risk engine."""
+    """Steps 1–3: AMC-agnostic candidate evaluation, objective eligibility filtering, and shortlisting."""
     sub_cat_kw, name_kw, excluded = CATEGORY_SEARCH_FILTERS.get(
         sebi_category, (sebi_category, None, ())
     )
@@ -296,33 +380,48 @@ async def _shortlist_schemes_for_category(
         c for c in raw_candidates if not any(bad in c.scheme_name.lower() for bad in excluded)
     ] or raw_candidates
     if not candidates:
-        return None, None, None, []
+        return [], [], {}, {}
 
-    def _amc_priority(s: MutualFundScheme) -> tuple[int, str]:
-        amc = s.amc_name or ""
-        try:
-            idx = next(i for i, pref in enumerate(PREFERRED_AMCS) if pref.lower() in amc.lower())
-        except StopIteration:
-            idx = len(PREFERRED_AMCS)
-        return (idx, s.scheme_name)
+    # AMC-agnostic prioritization: favor schemes with real cached holdings/metrics across ALL AMCs
+    # (large AND small), then deterministic alphabetical ordering — zero large-AMC brand bias!
+    cand_ids = [c.id for c in candidates]
+    schemes_with_holdings = {
+        r[0]
+        for r in (
+            await session.execute(
+                select(MFPortfolioHolding.scheme_id)
+                .where(MFPortfolioHolding.scheme_id.in_(cand_ids))
+                .distinct()
+            )
+        ).all()
+    }
+    schemes_with_metrics = {
+        r[0]
+        for r in (
+            await session.execute(
+                select(MFMetricsCache.scheme_id).where(MFMetricsCache.scheme_id.in_(cand_ids))
+            )
+        ).all()
+    }
 
-    candidates.sort(key=_amc_priority)
-    pool: list[MutualFundScheme] = []
-    seen_amcs: set[str] = set()
-    for c in candidates:
-        amc_key = (c.amc_name or c.amfi_scheme_code).lower()
-        if amc_key not in seen_amcs:
-            seen_amcs.add(amc_key)
-            pool.append(c)
-        if len(pool) >= 5:
-            break
+    candidates.sort(
+        key=lambda s: (
+            0 if s.id in schemes_with_holdings else 1,
+            0 if s.id in schemes_with_metrics else 1,
+            s.scheme_name.lower(),
+            s.amfi_scheme_code,
+        )
+    )
+    pool = candidates[:8]
 
     bench_series, bench_name = await _resolve_category_benchmark_series(session, sebi_category)
     model_id = resolve_category_model_id(asset_class, sebi_category)
+    holdings_by_sid = await _load_latest_holdings_for_schemes(session, [c.id for c in pool])
 
     eval_inputs: list[FundEvaluationInput] = []
     scheme_by_code: dict[str, MutualFundScheme] = {}
     metrics_by_code: dict[str, MFMetricsCache | None] = {}
+    raw_metric_maps: dict[str, dict[str, float | None]] = {}
 
     for cand in pool:
         m = await _ensure_metrics_for_scheme(
@@ -343,6 +442,17 @@ async def _shortlist_schemes_for_category(
             await _derive_credit_quality_score(session, cand) if model_id == "debt_fund" else None
         )
 
+        # Derive top-10 concentration directly from latest holdings when available
+        h_tuple = holdings_by_sid.get(cand.id)
+        top10_conc = _to_float(m.top10_concentration_pct) if m else None
+        if top10_conc is None and h_tuple and h_tuple[0]:
+            sorted_h = sorted(
+                (float(h.weight_pct) for h in h_tuple[0] if h.weight_pct is not None),
+                reverse=True,
+            )
+            if sorted_h:
+                top10_conc = round(sum(sorted_h[:10]), 2)
+
         metric_map: dict[str, float | None] = {
             "cagr_1y": _to_float(m.cagr_1y) if m else None,
             "cagr_3y": _to_float(m.cagr_3y) if m else None,
@@ -353,7 +463,7 @@ async def _shortlist_schemes_for_category(
             "max_drawdown_5y": _to_float(m.max_drawdown_5y) if m else None,
             "expense_ratio_pct": _to_float(cand.expense_ratio_pct),
             "aum_crores": _to_float(cand.aum_crores),
-            "top10_concentration_pct": _to_float(m.top10_concentration_pct) if m else None,
+            "top10_concentration_pct": top10_conc,
             "rolling_1y_median": _to_float(r1.get("median_pct")),
             "rolling_1y_positive_pct": _to_float(r1.get("positive_pct")),
             "rolling_3y_median": _to_float(r3.get("median_pct"))
@@ -371,6 +481,7 @@ async def _shortlist_schemes_for_category(
             "modified_duration_yrs": _to_float(debt_meta.get("modified_duration_yrs")),
             "ytm_pct": _to_float(debt_meta.get("ytm_pct")),
         }
+        raw_metric_maps[cand.amfi_scheme_code] = metric_map
 
         eval_inputs.append(
             FundEvaluationInput(
@@ -403,39 +514,35 @@ async def _shortlist_schemes_for_category(
     ranked = evaluate_and_rank_category_peers(
         eval_inputs, model_id=model_id, suitability=suitability
     )
-    top_eval = ranked[0]
-    primary = scheme_by_code[top_eval.scheme_code]
-    primary_metrics = metrics_by_code[top_eval.scheme_code]
 
-    alternatives = [
-        {
-            "scheme_code": alt_eval.scheme_code,
-            "scheme_name": alt_eval.scheme_name,
-            "amc_name": alt_eval.amc_name or "",
-            "latest_nav": (
-                f"{scheme_by_code[alt_eval.scheme_code].latest_nav:.4f}"
-                if scheme_by_code[alt_eval.scheme_code].latest_nav
-                else ""
-            ),
-            "cagr_3y": (
-                _fmt_dec(metrics_by_code[alt_eval.scheme_code].cagr_3y)  # type: ignore[union-attr]
-                if metrics_by_code[alt_eval.scheme_code]
-                else None
-            ),
-            "cagr_5y": (
-                _fmt_dec(metrics_by_code[alt_eval.scheme_code].cagr_5y)  # type: ignore[union-attr]
-                if metrics_by_code[alt_eval.scheme_code]
-                else None
-            ),
-            "overall_score": f"{alt_eval.overall_score:.1f}",
-            "category_rank": alt_eval.category_rank,
-            "rolling_3y_median": (
-                (alt_eval.rolling_summary.get("rolling_3y") or {}).get("median_pct")
-            ),
-        }
-        for alt_eval in ranked[1:3]
-    ]
-    return primary, primary_metrics, top_eval, alternatives
+    options: list[CandidateFundOption] = []
+    for ev in ranked:
+        cand = scheme_by_code[ev.scheme_code]
+        mm = raw_metric_maps[ev.scheme_code]
+        h_rows, d_month, h_source, h_updated = holdings_by_sid.get(cand.id, ([], None, None, None))
+        options.append(
+            CandidateFundOption(
+                scheme_code=ev.scheme_code,
+                scheme_name=ev.scheme_name,
+                amc_name=ev.amc_name,
+                asset_class=asset_class,
+                sebi_category=sebi_category,
+                evaluation=ev,
+                expense_ratio_pct=mm.get("expense_ratio_pct"),
+                tracking_error_3y=mm.get("tracking_error_3y"),
+                tracking_difference_3y=mm.get("tracking_difference_3y"),
+                benchmark_alpha_3y=mm.get("benchmark_alpha_3y"),
+                sharpe_3y=mm.get("sharpe_3y"),
+                rolling_3y_benchmark_beat_pct=mm.get("rolling_3y_benchmark_beat_pct"),
+                holdings=h_rows,
+                disclosure_month=d_month,
+                data_source=h_source,
+                last_updated=h_updated,
+            )
+        )
+
+    filter_res = filter_eligible_candidates(options, allow_fallback_if_all_rejected=True)
+    return filter_res.eligible, filter_res.rejected, scheme_by_code, metrics_by_code
 
 
 def _build_data_backed_reason(
@@ -635,6 +742,7 @@ async def _serialize_recommendation(
         "target_asset_allocation": rec.target_asset_allocation,
         "projections": raw_proj,
         "goal_feasibility": live_feasibility,
+        "portfolio_diversification": rec.diversification_json,
         "guidance_notes": rec.guidance_notes,
         "items": items_out,
         "created_at": rec.created_at.isoformat(),
@@ -779,7 +887,7 @@ async def generate_portfolio_plan(
     session.add(new_rec)
     await session.flush()
 
-    # Gather existing portfolio scheme codes so the scoring engine considers user's existing exposure
+    # Gather existing portfolio scheme codes & stock enrichment for portfolio-level selection
     existing_holding_rows = (
         await session.execute(
             select(MutualFundScheme.amfi_scheme_code)
@@ -791,25 +899,129 @@ async def generate_portfolio_plan(
         )
     ).all()
     existing_codes = frozenset(r[0] for r in existing_holding_rows if r[0])
+    stock_enrichment = await _load_stock_enrichment(session)
 
-    for line in draft.items:
-        suit = UserSuitabilityContext(
-            horizon_bucket=line.horizon_bucket,
-            risk_category=risk_category,
-            existing_scheme_codes=existing_codes,
-        )
-        primary, primary_metrics, primary_eval, alternatives = await _shortlist_schemes_for_category(
-            session,
-            asset_class=line.asset_class,
-            sebi_category=line.sebi_category,
-            direct_only=direct_only,
-            suitability=suit,
-        )
-        enriched_rationale = list(line.rationale)
-        if primary is not None:
-            enriched_rationale.insert(
-                0, _build_data_backed_reason(primary, primary_metrics, primary_eval)
+    # Steps 1–3: Evaluate & shortlist eligible candidates per category (cached across goals)
+    category_cache: dict[
+        tuple[str, str, str],
+        tuple[
+            list[CandidateFundOption],
+            list[Any],
+            dict[str, MutualFundScheme],
+            dict[str, MFMetricsCache | None],
+        ],
+    ] = {}
+    all_schemes_by_code: dict[str, MutualFundScheme] = {}
+    all_metrics_by_code: dict[str, MFMetricsCache | None] = {}
+    slot_pools: list[SlotCandidatePool] = []
+
+    for idx, line in enumerate(draft.items):
+        slot_id = f"slot-{idx}"
+        cat_key = (line.asset_class, line.sebi_category, line.horizon_bucket)
+        if cat_key not in category_cache:
+            suit = UserSuitabilityContext(
+                horizon_bucket=line.horizon_bucket,
+                risk_category=risk_category,
+                existing_scheme_codes=existing_codes,
             )
+            category_cache[cat_key] = await _evaluate_and_shortlist_category_candidates(
+                session,
+                asset_class=line.asset_class,
+                sebi_category=line.sebi_category,
+                direct_only=direct_only,
+                suitability=suit,
+            )
+        eligible_opts, rejected_opts, s_map, m_map = category_cache[cat_key]
+        all_schemes_by_code.update(s_map)
+        all_metrics_by_code.update(m_map)
+        slot_pools.append(
+            SlotCandidatePool(
+                slot_id=slot_id,
+                goal_id=str(line.goal_id) if line.goal_id else None,
+                goal_name=line.goal_name,
+                asset_class=line.asset_class,
+                sebi_category=line.sebi_category,
+                allocation_weight_pct=line.monthly_amount_inr,
+                candidates=eligible_opts,
+                rejected_candidates=rejected_opts,
+            )
+        )
+
+    # Steps 4–6: Joint portfolio-level combination selection (overlap, concentration, cost/tracking, secondary AMC)
+    combo_res = select_optimal_portfolio_combination(
+        slot_pools,
+        stock_enrichment_by_isin=stock_enrichment,
+    )
+
+    # Also compute per-goal diversification breakdown so Goal Tabs show exact goal-specific overlap!
+    goal_holdings_map: dict[str, list[FundHoldingsInput]] = {}
+    for idx, line in enumerate(draft.items):
+        slot_id = f"slot-{idx}"
+        chosen = combo_res.selected_by_slot.get(slot_id)
+        alts = combo_res.alternatives_by_slot.get(slot_id, [])
+        primary = all_schemes_by_code.get(chosen.scheme_code) if chosen else None
+        primary_metrics = all_metrics_by_code.get(chosen.scheme_code) if chosen else None
+
+        if chosen is not None:
+            goal_holdings_map.setdefault(line.goal_name, []).append(
+                FundHoldingsInput(
+                    scheme_code=chosen.scheme_code,
+                    scheme_name=chosen.scheme_name,
+                    amc_name=chosen.amc_name,
+                    asset_class=chosen.asset_class,
+                    sebi_category=chosen.sebi_category,
+                    portfolio_weight_pct=line.monthly_amount_inr,
+                    holdings=chosen.holdings,
+                    disclosure_month=chosen.disclosure_month,
+                    data_source=chosen.data_source,
+                    last_updated=chosen.last_updated,
+                    history_years=float(chosen.evaluation.history_years),
+                )
+            )
+
+        enriched_rationale = list(line.rationale)
+        fit_notes = combo_res.selection_reasons_by_slot.get(slot_id, [])
+        for fn in reversed(fit_notes):
+            enriched_rationale.insert(0, fn)
+        if primary is not None and chosen is not None:
+            enriched_rationale.insert(
+                0, _build_data_backed_reason(primary, primary_metrics, chosen.evaluation)
+            )
+
+        alternatives_json = [
+            {
+                "scheme_code": alt.scheme_code,
+                "scheme_name": alt.scheme_name,
+                "amc_name": alt.amc_name or "",
+                "latest_nav": (
+                    f"{all_schemes_by_code[alt.scheme_code].latest_nav:.4f}"
+                    if alt.scheme_code in all_schemes_by_code
+                    and all_schemes_by_code[alt.scheme_code].latest_nav
+                    else ""
+                ),
+                "cagr_3y": (
+                    _fmt_dec(all_metrics_by_code[alt.scheme_code].cagr_3y)  # type: ignore[union-attr]
+                    if all_metrics_by_code.get(alt.scheme_code)
+                    else None
+                ),
+                "cagr_5y": (
+                    _fmt_dec(all_metrics_by_code[alt.scheme_code].cagr_5y)  # type: ignore[union-attr]
+                    if all_metrics_by_code.get(alt.scheme_code)
+                    else None
+                ),
+                "overall_score": f"{alt.evaluation.overall_score:.1f}",
+                "category_rank": alt.evaluation.category_rank,
+                "rolling_3y_median": (
+                    (alt.evaluation.rolling_summary.get("rolling_3y") or {}).get("median_pct")
+                ),
+            }
+            for alt in alts
+        ]
+
+        eval_payload = chosen.evaluation.to_dict() if chosen else None
+        if eval_payload is not None and fit_notes:
+            eval_payload["portfolio_fit_notes"] = fit_notes
+
         session.add(
             RecommendationItem(
                 recommendation_id=new_rec.id,
@@ -825,10 +1037,19 @@ async def generate_portfolio_plan(
                 monthly_amount_inr=line.monthly_amount_inr,
                 rationale_json=enriched_rationale,
                 risks_json=line.risks,
-                alternatives_json=alternatives,
-                evaluation_json=primary_eval.to_dict() if primary_eval else None,
+                alternatives_json=alternatives_json,
+                evaluation_json=eval_payload,
             )
         )
+
+    div_payload = dict(combo_res.diversification_analysis)
+    div_payload["by_goal"] = {
+        g_name: analyze_portfolio_diversification(
+            g_funds, stock_enrichment_by_isin=stock_enrichment
+        )
+        for g_name, g_funds in goal_holdings_map.items()
+    }
+    new_rec.diversification_json = div_payload
 
     session.add(
         RecommendationHistory(

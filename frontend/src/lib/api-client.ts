@@ -614,6 +614,194 @@ export interface RecommendationLineItem {
   }[];
 }
 
+export interface PairwiseOverlapEntry {
+  scheme_a_code: string;
+  scheme_a_name: string;
+  scheme_a_amc: string | null;
+  scheme_b_code: string;
+  scheme_b_name: string;
+  scheme_b_amc: string | null;
+  same_amc: boolean;
+  status: "computed" | "unavailable";
+  overlap_pct: string | null;
+  overlap_level: "low" | "moderate" | "high" | "unavailable";
+  common_stocks_count: number;
+  common_stocks: {
+    security_key: string;
+    isin: string | null;
+    instrument_name: string;
+    sector: string;
+    market_cap_bucket: string;
+    weight_a_pct: string;
+    weight_b_pct: string;
+    overlap_contribution_pct: string;
+    combined_portfolio_exposure_pct: string;
+  }[];
+  unavailable_reason: string | null;
+}
+
+export interface CombinedStockExposure {
+  security_key: string;
+  isin: string | null;
+  instrument_name: string;
+  sector: string;
+  market_cap_bucket: string;
+  combined_portfolio_exposure_pct: string;
+  funds_holding_count: number;
+  fund_breakdown: {
+    scheme_code: string;
+    scheme_name: string;
+    fund_holding_weight_pct: string;
+    portfolio_contribution_pct: string;
+  }[];
+}
+
+export interface PortfolioDiversificationReport {
+  status:
+    | "well_diversified"
+    | "moderate_overlap"
+    | "high_concentration"
+    | "partial_data"
+    | "unavailable";
+  confidence: "high" | "moderate" | "low" | "unavailable";
+  summary: string;
+  methodology: Record<string, string>;
+  fund_count: number;
+  funds_with_holdings_count: number;
+  holdings_coverage_pct: string;
+  average_pairwise_overlap_pct: string | null;
+  highest_overlapping_pair: {
+    scheme_a_code: string;
+    scheme_a_name: string;
+    scheme_b_code: string;
+    scheme_b_name: string;
+    overlap_pct: string;
+    common_stocks_count: number;
+    same_amc: boolean;
+  } | null;
+  pairwise_matrix: PairwiseOverlapEntry[];
+  common_holdings_across_funds: CombinedStockExposure[];
+  top_combined_holdings: CombinedStockExposure[];
+  repeated_stock_exposure_pct: string | null;
+  stock_concentration_hhi: string | null;
+  sector_analysis: {
+    combined_sectors: {
+      sector: string;
+      portfolio_weight_pct: string;
+      equity_share_pct: string | null;
+      benchmark_weight_pct: string | null;
+      vs_benchmark_pct: string | null;
+      is_disproportionate: boolean;
+    }[];
+    per_fund_sectors: {
+      scheme_code: string;
+      scheme_name: string;
+      portfolio_weight_pct: string;
+      holdings_available: boolean;
+      sectors: { sector: string; weight_pct: string }[];
+    }[];
+    highest_sector: {
+      sector: string;
+      portfolio_weight_pct: string;
+      equity_share_pct: string | null;
+    } | null;
+    disproportionate_sectors: {
+      sector: string;
+      portfolio_weight_pct: string;
+      equity_share_pct: string | null;
+      vs_benchmark_pct: string | null;
+    }[];
+    benchmark_name: string;
+  };
+  market_cap_exposure: {
+    combined: {
+      large_pct: string;
+      mid_pct: string;
+      small_pct: string;
+      unclassified_pct: string;
+    };
+    per_fund: {
+      scheme_code: string;
+      scheme_name: string;
+      sebi_category: string;
+      portfolio_weight_pct: string;
+      holdings_available: boolean;
+      large_pct: string;
+      mid_pct: string;
+      small_pct: string;
+      unclassified_pct: string;
+    }[];
+    methodology: string;
+  };
+  overall_asset_exposure: {
+    equity_pct: string;
+    debt_pct: string;
+    cash_pct: string;
+    gold_pct: string;
+    other_pct: string;
+    unclassified_pct: string;
+    per_fund: {
+      scheme_code: string;
+      scheme_name: string;
+      sebi_category: string;
+      portfolio_weight_pct: string;
+      holdings_available: boolean;
+      equity_pct: string;
+      debt_pct: string;
+      cash_pct: string;
+      gold_pct: string;
+      other_pct: string;
+      unclassified_pct: string;
+    }[];
+  };
+  amc_summary: {
+    distinct_amcs: number;
+    amc_breakdown: {
+      amc_name: string;
+      fund_count: number;
+      portfolio_weight_pct: string;
+    }[];
+  };
+  fund_holdings_status: {
+    scheme_code: string;
+    scheme_name: string;
+    amc_name: string | null;
+    sebi_category: string;
+    portfolio_weight_pct: string;
+    holdings_available: boolean;
+    freshness: "current" | "delayed" | "stale" | "unavailable";
+    age_days: number | null;
+    disclosure_month: string | null;
+    data_source: string | null;
+    last_updated: string | null;
+    total_disclosed_weight_pct: string;
+    missing_weight_rows: number;
+  }[];
+  warnings: string[];
+  portfolio_selection?: {
+    composite_score: string;
+    component_scores: Record<string, string>;
+    combinations_evaluated: number;
+    slots_adjusted_for_diversification: number;
+    selection_summary: string;
+    rejected_candidates_count: number;
+    rejected_candidates: {
+      slot_id: string;
+      sebi_category: string;
+      scheme_code: string;
+      scheme_name: string;
+      amc_name: string | null;
+      reasons: string[];
+    }[];
+    methodology: {
+      weights_pct: Record<string, number>;
+      amc_policy: string;
+      quality_guardrail: string;
+    };
+  };
+  by_goal?: Record<string, PortfolioDiversificationReport>;
+}
+
 export interface PortfolioRecommendationBundle {
   id: string;
   is_hypothetical: true;
@@ -634,6 +822,7 @@ export interface PortfolioRecommendationBundle {
     }
   >;
   goal_feasibility?: GoalFeasibilityItem[];
+  portfolio_diversification?: PortfolioDiversificationReport | null;
   guidance_notes: string[];
   items: RecommendationLineItem[];
   created_at: string;

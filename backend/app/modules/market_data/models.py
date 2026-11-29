@@ -188,6 +188,9 @@ class MFPortfolioHolding(Base):
     instrument_name: Mapped[str] = mapped_column(String(220), nullable=False)
     asset_class: Mapped[str] = mapped_column(String(24), nullable=False, default="equity")
     sector: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    market_cap_bucket: Mapped[str | None] = mapped_column(
+        String(20), nullable=True
+    )  # large | mid | small | unclassified
     credit_rating: Mapped[str | None] = mapped_column(String(40), nullable=True)
     weight_pct: Mapped[Decimal] = mapped_column(Numeric(8, 4), nullable=False)
     source_id: Mapped[uuid.UUID | None] = mapped_column(

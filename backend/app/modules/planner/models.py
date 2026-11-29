@@ -37,6 +37,7 @@ class PortfolioRecommendation(Base):
     target_asset_allocation: Mapped[dict[str, str]] = mapped_column(JSONB, nullable=False)
     projections_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     guidance_notes: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    diversification_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     ai_explanation_md: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_active_plan: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(

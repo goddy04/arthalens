@@ -22,6 +22,8 @@
 - [x] **Phase 6:** Portfolio Optimizer, Continuous Monitoring, Rebalance Preview & Deduplicated 6-Part Alerts + In-App Notifications
 - [x] **Phase 7:** Hybrid AI Wealth Manager (Local Ollama + Free Gemini/Groq + Deterministic Offline Fallback, PII Scrubber & 4 Privacy Modes, Verified Backend Tool Bridge, Consented Memory) & Compliant Structured Web Research Engine
 - [x] **Phase 8:** Financial Reports (CSV Portfolio Export with formula-injection protection + Indian FIFO STCG/LTCG Tax-Lot Report), Settings & Privacy UI, OWASP Security Headers, and Production Dockerfiles (33 backend tests + 4 frontend unit tests + full Next.js build green)
+- [x] **Phase 9–11:** Goal-linked portfolio transactions + "Other Investments" tracking, 5-metric Corpus-Based Goal Projections & active recurring SIP schedules, 1Y/3Y/5Y Rolling Returns engine, and Category-Specific Mutual Fund Evaluation (`scoring.py` — separate models for Index, Active Equity, Debt, Gold, Hybrid)
+- [x] **Phase 12:** Portfolio Overlap Analyzer (`overlap_analyzer.py`), Objective AMC-Agnostic Eligibility Filter & Portfolio-Level Combination Selector (`portfolio_selector.py`), `mf_portfolio_holdings.market_cap_bucket` + `portfolio_recommendations.diversification_json` (Migration #12), and **Portfolio Diversification Analysis** UI on `/recommendations` (53 backend tests + 4 frontend unit tests + full Next.js build green)
 
 ---
 
